@@ -5,7 +5,7 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { and, count, desc, eq, ilike, or, sql } from 'drizzle-orm';
 import supabaseConfig from './supabase-config.json';
-import { db } from './src/db/index.ts';
+import { db, ensureDatabaseReady } from './src/db/index.ts';
 import {
   activities,
   announcements,
@@ -25,6 +25,7 @@ import {
   projects,
   publicationComments,
   publicationStars,
+  publicationViews,
   suggestions,
   supportRequests,
   users,
@@ -204,6 +205,12 @@ async function getPublicationSummary(
       and(eq(publicationComments.entityType, entityType), eq(publicationComments.entityId, entityId)),
     );
 
+  const [viewRow] = await db
+    .select({ viewsCount: publicationViews.viewsCount })
+    .from(publicationViews)
+    .where(and(eq(publicationViews.entityType, entityType), eq(publicationViews.entityId, entityId)))
+    .limit(1);
+
   const ratingsCount = starRows.length;
   const totalStars = starRows.reduce((sum, r) => sum + Number(r.rating), 0);
   const averageStars = ratingsCount > 0 ? Number((totalStars / ratingsCount).toFixed(1)) : 0;
@@ -215,9 +222,121 @@ async function getPublicationSummary(
     averageStars,
     ratingsCount,
     totalStars,
+    likesCount: ratingsCount,
+    userLiked: Boolean(userRating),
+    viewsCount: Number(viewRow?.viewsCount ?? 0),
     commentsCount: Number(commentsCount),
     userRating,
   };
+}
+
+async function dispatchNewContentNotification(params: {
+  contentType: 'news' | 'project' | 'event';
+  id: number;
+  title: string;
+  summary: string;
+}): Promise<void> {
+  const labelMap = {
+    news: 'Nova Publicação',
+    project: 'Novo Projecto',
+    event: 'Novo Evento',
+  } as const;
+
+  const siteBase = (
+    process.env['PUBLIC_SITE_URL'] || 'https://oficiofaustinorachide10-sys.github.io/Oreraa'
+  ).replace(/\/+$/, '');
+  const contentUrl = `${siteBase}/#conteudo/${params.contentType}/${params.id}`;
+
+  try {
+    const allUsers = await db
+      .select({
+        id: users.id,
+        email: users.email,
+        displayName: users.displayName,
+        notificationPrefs: users.notificationPrefs,
+      })
+      .from(users);
+
+    const emailRecipients = allUsers.filter(
+      (u) => u.email && !u.email.endsWith('@orera.local') && u.notificationPrefs?.emailAlerts !== false,
+    );
+
+    if (allUsers.length > 0) {
+      await db.insert(notifications).values(
+        allUsers.map((u) => ({
+          userId: u.id,
+          title: `${labelMap[params.contentType]}: ${params.title}`,
+          message: `${params.summary.slice(0, 160)} — ${contentUrl}`,
+          type: params.contentType === 'event' ? 'evento' : 'info',
+        })),
+      );
+    }
+
+    const resendKey = process.env['RESEND_API_KEY']?.trim();
+    const fromEmail =
+      process.env['RESEND_FROM_EMAIL']?.trim() || 'ORERA <notificacoes@orera.org>';
+
+    if (resendKey && emailRecipients.length > 0) {
+      const subject = `[ORERA] ${labelMap[params.contentType]}: ${params.title}`;
+      const html = `
+        <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; color: #1c1917;">
+          <h2 style="color: #4C1D95;">${labelMap[params.contentType]} na Plataforma ORERA</h2>
+          <h3 style="margin-bottom: 8px;">${params.title}</h3>
+          <p style="line-height: 1.6; color: #44403c;">${params.summary}</p>
+          <p style="margin-top: 20px;">
+            <a href="${contentUrl}" style="background:#4C1D95;color:#fff;padding:12px 20px;border-radius:999px;text-decoration:none;font-weight:bold;">
+              Ver conteúdo na plataforma
+            </a>
+          </p>
+        </div>
+      `;
+
+      for (let i = 0; i < emailRecipients.length; i += 50) {
+        const batch = emailRecipients.slice(i, i + 50).map((r) => ({
+          from: fromEmail,
+          to: [r.email],
+          subject,
+          html,
+        }));
+        await fetch('https://api.resend.com/emails/batch', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${resendKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(batch),
+        }).catch((err) => console.error('Resend batch dispatch error:', err));
+      }
+      return;
+    }
+
+    // Fallback: invoke Supabase Edge Function if service role key is configured
+    const serviceRoleKey = process.env['SUPABASE_SERVICE_ROLE_KEY']?.trim();
+    const sbUrl = (
+      process.env['SUPABASE_URL'] ||
+      process.env['VITE_SUPABASE_URL'] ||
+      supabaseConfig.supabaseUrl ||
+      ''
+    ).trim();
+    if (serviceRoleKey && sbUrl) {
+      await fetch(`${sbUrl.replace(/\/+$/, '')}/functions/v1/notify-new-content`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${serviceRoleKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          contentType: params.contentType,
+          id: params.id,
+          title: params.title,
+          summary: params.summary,
+          url: contentUrl,
+        }),
+      }).catch((err) => console.error('Edge function email dispatch error:', err));
+    }
+  } catch (err) {
+    console.error('Failed to dispatch new content notification:', err);
+  }
 }
 
 async function notifyUsersAboutEvent(
@@ -362,13 +481,35 @@ app.get('/api/public/bootstrap', optionalAuth, async (req: AuthRequest, res) => 
       engagementBucket.set(key, cur);
     }
 
+    const allViewRows = await db
+      .select({
+        entityType: publicationViews.entityType,
+        entityId: publicationViews.entityId,
+        viewsCount: publicationViews.viewsCount,
+      })
+      .from(publicationViews);
+
+    const [{ value: activeMembersCount }] = await db
+      .select({ value: count() })
+      .from(users);
+
+    const viewMap = new Map<string, number>();
+    for (const v of allViewRows) {
+      viewMap.set(`${v.entityType}:${v.entityId}`, Number(v.viewsCount));
+    }
+
     const getEngagement = (entityType: PublicationEntityType, id: number) => {
-      const cur = engagementBucket.get(`${entityType}:${id}`);
+      const key = `${entityType}:${id}`;
+      const cur = engagementBucket.get(key);
+      const viewsCount = viewMap.get(key) ?? 0;
       if (!cur) {
         return {
           averageStars: 0,
           ratingsCount: 0,
           totalStars: 0,
+          likesCount: 0,
+          userLiked: false,
+          viewsCount,
           commentsCount: 0,
           userRating: null,
         };
@@ -378,6 +519,9 @@ app.get('/api/public/bootstrap', optionalAuth, async (req: AuthRequest, res) => 
           cur.ratingsCount > 0 ? Number((cur.totalStars / cur.ratingsCount).toFixed(1)) : 0,
         ratingsCount: cur.ratingsCount,
         totalStars: cur.totalStars,
+        likesCount: cur.ratingsCount,
+        userLiked: Boolean(cur.userRating),
+        viewsCount,
         commentsCount: cur.commentsCount,
         userRating: cur.userRating,
       };
@@ -414,6 +558,7 @@ app.get('/api/public/bootstrap', optionalAuth, async (req: AuthRequest, res) => 
       gallery: galleryRows,
       documents: publicDocs,
       announcements: publicAnnouncements,
+      activeMembersCount: Number(activeMembersCount),
     });
   } catch (error) {
     console.error('Failed to load public bootstrap:', error);
@@ -421,9 +566,20 @@ app.get('/api/public/bootstrap', optionalAuth, async (req: AuthRequest, res) => 
   }
 });
 
+app.get('/api/public/stats', async (_req, res) => {
+  try {
+    await ensureSeeded();
+    const [{ value: activeMembersCount }] = await db.select({ value: count() }).from(users);
+    res.json({ activeMembersCount: Number(activeMembersCount) });
+  } catch {
+    res.json({ activeMembersCount: 0 });
+  }
+});
+
 // Public / Authenticated Publication Comments & Star Ratings (Stars instead of likes)
 app.get('/api/publications/:entityType/:entityId/feedback', optionalAuth, async (req: AuthRequest, res) => {
   try {
+    await ensureSeeded();
     const entityTypeRaw = sanitizeText(req.params.entityType, 20);
     if (!['news', 'project', 'event'].includes(entityTypeRaw)) {
       res.status(400).json({ error: 'Tipo de publicação inválido.' });
@@ -452,6 +608,105 @@ app.get('/api/publications/:entityType/:entityId/feedback', optionalAuth, async 
   }
 });
 
+app.post('/api/publications/:entityType/:entityId/like', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const entityTypeRaw = sanitizeText(req.params.entityType, 20);
+    if (!['news', 'project', 'event'].includes(entityTypeRaw)) {
+      res.status(400).json({ error: 'Tipo de publicação inválido.' });
+      return;
+    }
+    const entityType = entityTypeRaw as PublicationEntityType;
+    const entityId = Number(req.params.entityId);
+    if (!Number.isInteger(entityId) || entityId <= 0) {
+      res.status(400).json({ error: 'Publicação inválida.' });
+      return;
+    }
+
+    const exists = await publicationExists(entityType, entityId);
+    if (!exists) {
+      res.status(404).json({ error: 'Publicação não encontrada.' });
+      return;
+    }
+
+    const existing = await db
+      .select({ id: publicationStars.id })
+      .from(publicationStars)
+      .where(
+        and(
+          eq(publicationStars.entityType, entityType),
+          eq(publicationStars.entityId, entityId),
+          eq(publicationStars.userId, req.dbUser!.id),
+        ),
+      )
+      .limit(1);
+
+    let liked = false;
+    if (existing.length > 0) {
+      await db
+        .delete(publicationStars)
+        .where(eq(publicationStars.id, existing[0].id));
+      liked = false;
+    } else {
+      await db.insert(publicationStars).values({
+        entityType,
+        entityId,
+        userId: req.dbUser!.id,
+        rating: 1,
+      });
+      liked = true;
+    }
+
+    const summary = await getPublicationSummary(entityType, entityId, req.dbUser!.id);
+    res.json({ liked, summary });
+  } catch (error) {
+    console.error('Toggle star like error:', error);
+    res.status(500).json({ error: 'Erro ao registar reacção em estrela.' });
+  }
+});
+
+app.post('/api/publications/:entityType/:entityId/view', async (req, res) => {
+  try {
+    await ensureSeeded();
+    const entityTypeRaw = sanitizeText(req.params.entityType, 20);
+    if (!['news', 'project', 'event'].includes(entityTypeRaw)) {
+      res.status(400).json({ error: 'Tipo de publicação inválido.' });
+      return;
+    }
+    const entityType = entityTypeRaw as PublicationEntityType;
+    const entityId = Number(req.params.entityId);
+    if (!Number.isInteger(entityId) || entityId <= 0) {
+      res.status(400).json({ error: 'Publicação inválida.' });
+      return;
+    }
+
+    const [existing] = await db
+      .select()
+      .from(publicationViews)
+      .where(and(eq(publicationViews.entityType, entityType), eq(publicationViews.entityId, entityId)))
+      .limit(1);
+
+    let viewsCount = 1;
+    if (existing) {
+      viewsCount = Number(existing.viewsCount) + 1;
+      await db
+        .update(publicationViews)
+        .set({ viewsCount, updatedAt: new Date() })
+        .where(eq(publicationViews.id, existing.id));
+    } else {
+      await db.insert(publicationViews).values({
+        entityType,
+        entityId,
+        viewsCount: 1,
+      });
+    }
+
+    res.json({ viewsCount });
+  } catch (error) {
+    console.error('Increment view count error:', error);
+    res.status(500).json({ error: 'Erro ao registar visualização.' });
+  }
+});
+
 app.post('/api/publications/:entityType/:entityId/stars', requireAuth, async (req: AuthRequest, res) => {
   try {
     const entityTypeRaw = sanitizeText(req.params.entityType, 20);
@@ -461,14 +716,10 @@ app.post('/api/publications/:entityType/:entityId/stars', requireAuth, async (re
     }
     const entityType = entityTypeRaw as PublicationEntityType;
     const entityId = Number(req.params.entityId);
-    const rating = Number(req.body?.rating);
+    const rating = Number(req.body?.rating) || 1;
 
     if (!Number.isInteger(entityId) || entityId <= 0) {
       res.status(400).json({ error: 'Publicação inválida.' });
-      return;
-    }
-    if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
-      res.status(400).json({ error: 'Seleccione entre 1 e 5 estrelas.' });
       return;
     }
 
@@ -495,10 +746,10 @@ app.post('/api/publications/:entityType/:entityId/stars', requireAuth, async (re
       });
 
     const summary = await getPublicationSummary(entityType, entityId, req.dbUser!.id);
-    res.json({ summary, message: `Avaliação de ${rating} estrela(s) registada.` });
+    res.json({ summary, message: 'Estrela registada.' });
   } catch (error) {
     console.error('Rate publication error:', error);
-    res.status(500).json({ error: 'Erro ao atribuir estrelas à publicação.' });
+    res.status(500).json({ error: 'Erro ao atribuir estrela à publicação.' });
   }
 });
 
@@ -889,6 +1140,8 @@ app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {
       card: card ?? null,
       partner: partner ?? null,
       unreadNotifications: Number(unreadNotifications),
+      needsDisplayNameSetup: !user.profileCompleted,
+      isReturningUser: Boolean(user.profileCompleted),
     });
   } catch (error) {
     console.error('Failed to fetch session profile:', error);
@@ -905,9 +1158,13 @@ app.patch('/api/me/profile', requireAuth, async (req: AuthRequest, res) => {
     const district = sanitizeText(req.body?.district, 80) || null;
     const bio = sanitizeText(req.body?.bio, 1000) || null;
     const avatarUrl = sanitizeText(req.body?.avatarUrl, 500) || user.avatarUrl;
-    const photoConsent = Boolean(req.body?.photoConsent);
-    const isMinor = Boolean(req.body?.isMinor);
-    const guardianConsent = Boolean(req.body?.guardianConsent);
+    const photoConsent =
+      req.body?.photoConsent !== undefined ? Boolean(req.body?.photoConsent) : user.photoConsent;
+    const isMinor = req.body?.isMinor !== undefined ? Boolean(req.body?.isMinor) : user.isMinor;
+    const guardianConsent =
+      req.body?.guardianConsent !== undefined
+        ? Boolean(req.body?.guardianConsent)
+        : user.guardianConsent;
     const prefs = req.body?.notificationPrefs;
     const notificationPrefs =
       prefs && typeof prefs === 'object'
@@ -930,6 +1187,7 @@ app.patch('/api/me/profile', requireAuth, async (req: AuthRequest, res) => {
         photoConsent,
         isMinor,
         guardianConsent,
+        profileCompleted: true,
         notificationPrefs,
         updatedAt: new Date(),
       })
@@ -1819,6 +2077,12 @@ app.post(
         .returning();
 
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'CRIAR_PROJETO', 'projects', created.id, title);
+      await dispatchNewContentNotification({
+        contentType: 'project',
+        id: created.id,
+        title: created.title,
+        summary: created.description,
+      });
       res.status(201).json({ project: created });
     } catch (error) {
       console.error('Create project error:', error);
@@ -1916,6 +2180,12 @@ app.post(
         .returning();
 
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'PUBLICAR_NOTICIA', 'news', created.id, title);
+      await dispatchNewContentNotification({
+        contentType: 'news',
+        id: created.id,
+        title: created.title,
+        summary: created.excerpt,
+      });
       res.status(201).json({ article: created });
     } catch (error) {
       console.error('Create news error:', error);
@@ -1978,6 +2248,12 @@ app.post(
         .returning();
 
       await notifyUsersAboutEvent(created, 'created');
+      await dispatchNewContentNotification({
+        contentType: 'event',
+        id: created.id,
+        title: created.title,
+        summary: created.description,
+      });
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'CRIAR_EVENTO', 'events', created.id, title);
       res.status(201).json({ event: created });
     } catch (error) {
@@ -2336,10 +2612,29 @@ app.get(
 );
 
 async function startServer() {
+  await ensureDatabaseReady();
   if (process.env['NODE_ENV'] !== 'production') {
+    const [{ default: react }, { default: tailwindcss }] = await Promise.all([
+      import('@vitejs/plugin-react'),
+      import('@tailwindcss/vite'),
+    ]);
     const vite = await createViteServer({
+      configFile: false,
       base: '/',
-      server: { middlewareMode: true },
+      plugins: [react(), tailwindcss()],
+      resolve: {
+        alias: {
+          '@': path.resolve(process.cwd(), '.'),
+        },
+      },
+      server: {
+        middlewareMode: true,
+        host: '0.0.0.0',
+        port: PORT,
+        allowedHosts: true as const,
+        hmr: process.env['DISABLE_HMR'] !== 'true',
+        watch: process.env['DISABLE_HMR'] === 'true' ? null : {},
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -2354,6 +2649,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`ORERA server running on http://0.0.0.0:${PORT}`);
+    void ensureSeeded();
   });
 }
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -22,19 +22,24 @@ import {
   Target,
   Users,
   X,
+  ZoomIn,
 } from 'lucide-react';
+import { ImageLightbox, InteractivePhoto, type LightboxImageItem } from './ImageLightbox';
 import { OreraLogo } from './OreraLogo';
 import {
-  PublicationEngagementBadge,
+  PublicationActionBar,
   PublicationFeedbackPanel,
 } from './PublicationFeedback';
 import { SafeImage } from './SafeImage';
 import { resolveAssetUrl } from '../lib/assets';
+import { incrementLocalFallbackView, incrementSupabaseView } from '../lib/supabaseData';
 import type { PublicPage } from './Header';
 import type {
   EventItem,
   NewsItem,
   ProjectItem,
+  PublicationEntityType,
+  PublicationSummary,
   PublicBootstrapData,
   SessionData,
 } from '../types/orera';
@@ -43,6 +48,8 @@ interface PublicPortalProps {
   data: PublicBootstrapData;
   activePage: PublicPage;
   session: SessionData | null;
+  deepLinkTarget?: { entityType: PublicationEntityType; entityId: number } | null;
+  onClearDeepLink?: () => void;
   onNavigate: (page: PublicPage) => void;
   onOpenSOS: () => void;
   onOpenAuth: () => void;
@@ -68,6 +75,8 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
   data,
   activePage,
   session,
+  deepLinkTarget,
+  onClearDeepLink,
   onNavigate,
   onOpenSOS,
   onOpenAuth,
@@ -78,6 +87,12 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
   // Hero background slide & optional institutional video fallback
   const [heroSlideIdx, setHeroSlideIdx] = useState(0);
   const [videoAvailable, setVideoAvailable] = useState(true);
+
+  // Lightbox & inline card interaction states
+  const [lightboxImage, setLightboxImage] = useState<LightboxImageItem | null>(null);
+  const [expandedCardCommentsKey, setExpandedCardCommentsKey] = useState<string | null>(null);
+  const [summaryOverrides, setSummaryOverrides] = useState<Record<string, PublicationSummary>>({});
+  const viewedInSessionRef = useRef<Set<string>>(new Set());
 
   // Project filters
   const [projectCat, setProjectCat] = useState('Todos');
@@ -101,6 +116,175 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
 
   // Gallery filter
   const [galleryCategory, setGalleryCategory] = useState('Todas');
+
+  const getSummary = useCallback(
+    (entityType: PublicationEntityType, entityId: number, base?: PublicationSummary): PublicationSummary => {
+      const key = `${entityType}:${entityId}`;
+      const override = summaryOverrides[key];
+      if (!override) {
+        return (
+          base ?? {
+            averageStars: 0,
+            ratingsCount: 0,
+            totalStars: 0,
+            likesCount: 0,
+            userLiked: false,
+            viewsCount: 0,
+            commentsCount: 0,
+            userRating: null,
+          }
+        );
+      }
+      return {
+        ...(base ?? {
+          averageStars: 0,
+          ratingsCount: 0,
+          totalStars: 0,
+          likesCount: 0,
+          userLiked: false,
+          viewsCount: 0,
+          commentsCount: 0,
+          userRating: null,
+        }),
+        ...override,
+      };
+    },
+    [summaryOverrides],
+  );
+
+  const handleSummaryChange = useCallback(
+    (entityType: PublicationEntityType, entityId: number, next: PublicationSummary) => {
+      setSummaryOverrides((prev) => ({
+        ...prev,
+        [`${entityType}:${entityId}`]: next,
+      }));
+    },
+    [],
+  );
+
+  const recordPublicationView = useCallback(
+    async (entityType: PublicationEntityType, entityId: number, currentBase?: PublicationSummary) => {
+      const key = `${entityType}:${entityId}`;
+      if (viewedInSessionRef.current.has(key)) return;
+      viewedInSessionRef.current.add(key);
+
+      let nextViews: number | null = null;
+
+      try {
+        const res = await fetch(`./api/publications/${entityType}/${entityId}/view`, {
+          method: 'POST',
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json')) {
+          const json = (await res.json()) as { viewsCount?: number };
+          if (typeof json.viewsCount === 'number') {
+            nextViews = json.viewsCount;
+          }
+        }
+      } catch {
+        // Static deployment omits Express API
+      }
+
+      const sbViews = await incrementSupabaseView(entityType, entityId);
+      if (typeof sbViews === 'number') {
+        nextViews = Math.max(nextViews ?? 0, sbViews);
+      }
+
+      if (nextViews === null) {
+        nextViews = incrementLocalFallbackView(entityType, entityId);
+      }
+
+      setSummaryOverrides((prev) => {
+        const existing = prev[key] ?? currentBase ?? {
+          averageStars: 0,
+          ratingsCount: 0,
+          totalStars: 0,
+          likesCount: 0,
+          userLiked: false,
+          viewsCount: 0,
+          commentsCount: 0,
+          userRating: null,
+        };
+        return {
+          ...prev,
+          [key]: {
+            ...existing,
+            viewsCount: Math.max(existing.viewsCount ?? 0, nextViews ?? 1),
+          },
+        };
+      });
+    },
+    [],
+  );
+
+  const openProjectModal = useCallback(
+    (proj: ProjectItem) => {
+      setSelectedProject(proj);
+      void recordPublicationView('project', proj.id, proj.engagement);
+    },
+    [recordPublicationView],
+  );
+
+  const openArticleModal = useCallback(
+    (article: NewsItem) => {
+      setSelectedArticle(article);
+      void recordPublicationView('news', article.id, article.engagement);
+    },
+    [recordPublicationView],
+  );
+
+  const openEventModal = useCallback(
+    (ev: EventItem) => {
+      setSelectedEventFeedback(ev);
+      void recordPublicationView('event', ev.id, ev.engagement);
+    },
+    [recordPublicationView],
+  );
+
+  const toggleCardComments = useCallback(
+    (entityType: PublicationEntityType, entityId: number, base?: PublicationSummary) => {
+      const key = `${entityType}:${entityId}`;
+      setExpandedCardCommentsKey((prev) => {
+        const opening = prev !== key;
+        if (opening) {
+          void recordPublicationView(entityType, entityId, base);
+        }
+        return opening ? key : null;
+      });
+    },
+    [recordPublicationView],
+  );
+
+  useEffect(() => {
+    if (!deepLinkTarget) return;
+    const { entityType, entityId } = deepLinkTarget;
+    if (entityType === 'project') {
+      const found = data.projects.find((p) => p.id === entityId);
+      onNavigate('projects');
+      if (found) openProjectModal(found);
+      onClearDeepLink?.();
+    } else if (entityType === 'news') {
+      const found = data.news.find((n) => n.id === entityId);
+      onNavigate('news');
+      if (found) openArticleModal(found);
+      onClearDeepLink?.();
+    } else if (entityType === 'event') {
+      const found = data.events.find((ev) => ev.id === entityId);
+      onNavigate('events');
+      if (found) openEventModal(found);
+      onClearDeepLink?.();
+    }
+  }, [
+    data.events,
+    data.news,
+    data.projects,
+    deepLinkTarget,
+    onClearDeepLink,
+    onNavigate,
+    openArticleModal,
+    openEventModal,
+    openProjectModal,
+  ]);
 
   // Contact form
   const [contactName, setContactName] = useState('');
@@ -340,7 +524,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
               </div>
             </div>
 
-            {/* Banner Navigation Indicators (Bottom Center) */}
+            {/* Banner Navigation Indicators & Lightbox Trigger */}
             <div
               className="absolute bottom-14 left-1/2 z-20 -translate-x-1/2 flex items-center gap-2 rounded-full bg-[#2E1065]/60 px-3 py-1.5 backdrop-blur-sm"
               role="tablist"
@@ -358,6 +542,22 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                   }`}
                 />
               ))}
+              <span className="mx-1 h-3 w-px bg-white/30" aria-hidden="true" />
+              <button
+                type="button"
+                onClick={() =>
+                  setLightboxImage({
+                    src: activeSlide.image,
+                    alt: activeSlide.alt,
+                    caption: 'ORERA — Associação Rede de Raparigas em Acção',
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-white/20 transition-colors cursor-zoom-in"
+                title="Ampliar fotografia do banner"
+              >
+                <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Ampliar foto</span>
+              </button>
             </div>
 
             {/* Organic White Wave Transition into QUEM SOMOS */}
@@ -435,13 +635,14 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                   </button>
                 </div>
 
-                {/* Center: Organic Tilted Photo Card */}
+                {/* Center: Organic Tilted Interactive Photo Card */}
                 <div className="lg:col-span-3 flex justify-center">
                   <div className="relative w-full max-w-[300px] overflow-hidden rounded-[24px] border-4 border-white bg-purple-50 shadow-[0_18px_40px_-14px_rgba(76,29,149,0.28)] ring-1 ring-purple-200/70 -rotate-1 hover:rotate-0 transition-transform duration-300 aspect-[4/3]">
-                    <SafeImage
+                    <InteractivePhoto
                       src="/src/assets/images/project_education_girls_1797338954458.jpg"
                       alt="Raparigas em actividade educativa e comunitária da ORERA"
-                      className="h-full w-full object-cover"
+                      caption="Actividades educativas e comunitárias da ORERA"
+                      onOpenLightbox={setLightboxImage}
                     />
                   </div>
                 </div>
@@ -507,9 +708,9 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                   <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
                     {[
                       {
-                        label: 'Educação e Formação',
+                        label: 'Educação e Liderança',
                         icon: <BookOpen className="h-5 w-5" aria-hidden="true" />,
-                        target: 'education' as PublicPage,
+                        target: 'projects' as PublicPage,
                       },
                       {
                         label: 'Saúde e Bem-Estar',
@@ -564,6 +765,20 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                       className="absolute inset-0 bg-gradient-to-r from-[#3B0764]/88 via-[#5B21B6]/82 to-[#6D28D9]/90"
                       aria-hidden="true"
                     />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLightboxImage({
+                          src: '/src/assets/images/news_leadership_forum_1797338957356.jpg',
+                          alt: 'Mobilização comunitária da ORERA',
+                        })
+                      }
+                      className="absolute left-3.5 top-3.5 z-10 inline-flex items-center gap-1 rounded-full bg-black/45 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-black/65 transition-colors cursor-zoom-in"
+                      title="Ampliar fotografia"
+                    >
+                      <ZoomIn className="h-3 w-3" aria-hidden="true" />
+                      <span>Ver foto</span>
+                    </button>
                     <div
                       className="pointer-events-none absolute -left-8 -bottom-10 h-44 w-44 rounded-full bg-purple-400/20 blur-xl"
                       aria-hidden="true"
@@ -635,49 +850,84 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
               </div>
 
               <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-3">
-                {data.projects.slice(0, 3).map((proj) => (
-                  <article
-                    key={proj.id}
-                    className="flex flex-col overflow-hidden rounded-2xl border border-purple-100 bg-white shadow-[0_10px_28px_-14px_rgba(76,29,149,0.18)]"
-                  >
-                    <div className="aspect-[4/3] w-full overflow-hidden bg-purple-50">
-                      <SafeImage
-                        src={proj.imageUrl}
-                        alt={proj.title}
-                        fallbackTitle={proj.title}
-                        className="h-full w-full object-cover"
-                      />
-                    </div>
-                    <div className="flex flex-1 flex-col justify-between p-5">
-                      <div>
-                        <p className="text-xs font-semibold text-[#5B21B6]">
-                          {proj.category} · {proj.status}
-                          {proj.isDemo ? ' · Demonstração' : ''}
-                        </p>
-                        <h3 className="mt-2 font-serif text-lg font-bold text-[#2E1065] leading-snug">
-                          {proj.title}
-                        </h3>
-                        <p className="mt-2 text-sm text-stone-600 line-clamp-3">
-                          {proj.description}
-                        </p>
-                      </div>
-                      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-purple-50">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedProject(proj)}
-                          className="inline-flex items-center gap-1.5 text-xs font-bold text-[#5B21B6] hover:underline"
-                        >
-                          Consultar detalhes
-                          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                        <PublicationEngagementBadge
-                          summary={proj.engagement}
-                          onClick={() => setSelectedProject(proj)}
+                {data.projects.slice(0, 3).map((proj) => {
+                  const summary = getSummary('project', proj.id, proj.engagement);
+                  const commentsOpen = expandedCardCommentsKey === `project:${proj.id}`;
+                  return (
+                    <article
+                      key={proj.id}
+                      className="flex flex-col overflow-hidden rounded-2xl border border-purple-100 bg-white shadow-[0_10px_28px_-14px_rgba(76,29,149,0.18)]"
+                    >
+                      <div className="aspect-[4/3] w-full overflow-hidden bg-purple-50">
+                        <InteractivePhoto
+                          src={proj.imageUrl || ''}
+                          alt={proj.title}
+                          caption={`${proj.category} · ${proj.location}`}
+                          fallbackTitle={proj.title}
+                          onOpenLightbox={setLightboxImage}
                         />
                       </div>
-                    </div>
-                  </article>
-                ))}
+                      <div className="flex flex-1 flex-col justify-between p-5 space-y-4">
+                        <div>
+                          <p className="text-xs font-semibold text-[#5B21B6]">
+                            {proj.category} · {proj.status}
+                            {proj.isDemo ? ' · Demonstração' : ''}
+                          </p>
+                          <h3 className="mt-2 font-serif text-lg font-bold text-[#2E1065] leading-snug">
+                            {proj.title}
+                          </h3>
+                          <p className="mt-2 text-sm text-stone-600 line-clamp-3">
+                            {proj.description}
+                          </p>
+                        </div>
+
+                        <div className="space-y-3 pt-3 border-t border-purple-50">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <PublicationActionBar
+                              entityType="project"
+                              entityId={proj.id}
+                              summary={summary}
+                              session={session}
+                              commentsExpanded={commentsOpen}
+                              onRequireAuth={onOpenAuth}
+                              onToggleComments={() =>
+                                toggleCardComments('project', proj.id, proj.engagement)
+                              }
+                              onSummaryChange={(next) =>
+                                handleSummaryChange('project', proj.id, next)
+                              }
+                            />
+                            <button
+                              type="button"
+                              onClick={() => openProjectModal(proj)}
+                              className="inline-flex items-center gap-1 text-xs font-bold text-[#5B21B6] hover:underline"
+                            >
+                              Detalhes
+                              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+
+                          {commentsOpen && (
+                            <div className="rounded-xl border border-purple-100 bg-[#FAF7FF]/80 p-3.5">
+                              <PublicationFeedbackPanel
+                                entityType="project"
+                                entityId={proj.id}
+                                initialSummary={summary}
+                                session={session}
+                                compact
+                                showActionBar={false}
+                                onRequireAuth={onOpenAuth}
+                                onEngagementUpdated={(next) => {
+                                  if (next) handleSummaryChange('project', proj.id, next);
+                                }}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
 
               {/* Recent Activities */}
@@ -729,47 +979,82 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                     </button>
                   </div>
                   <div className="mt-6 space-y-5">
-                    {data.news.slice(0, 3).map((item) => (
-                      <article
-                        key={item.id}
-                        className="flex flex-col sm:flex-row gap-4 rounded-2xl border border-purple-100 bg-white p-4 shadow-xs"
-                      >
-                        <div className="sm:w-40 aspect-[4/3] shrink-0 overflow-hidden rounded-xl bg-purple-50">
-                          <SafeImage
-                            src={item.coverImage}
-                            alt={item.title}
-                            className="h-full w-full object-cover"
-                          />
-                        </div>
-                        <div className="flex flex-col justify-between">
-                          <div>
-                            <p className="text-xs font-semibold text-[#5B21B6]">
-                              {item.category} · {item.publishedAt}
-                              {item.isDemo ? ' · Demonstração' : ''}
-                            </p>
-                            <h3 className="mt-1 font-serif text-base font-bold text-[#2E1065]">
-                              {item.title}
-                            </h3>
-                            <p className="mt-1.5 text-sm text-stone-600 line-clamp-2">
-                              {item.excerpt}
-                            </p>
+                    {data.news.slice(0, 3).map((item) => {
+                      const summary = getSummary('news', item.id, item.engagement);
+                      const commentsOpen = expandedCardCommentsKey === `news:${item.id}`;
+                      return (
+                        <article
+                          key={item.id}
+                          className="rounded-2xl border border-purple-100 bg-white p-4 shadow-xs space-y-3"
+                        >
+                          <div className="flex flex-col sm:flex-row gap-4">
+                            <div className="sm:w-44 aspect-[4/3] shrink-0 overflow-hidden rounded-xl bg-purple-50">
+                              <InteractivePhoto
+                                src={item.coverImage || ''}
+                                alt={item.title}
+                                caption={`${item.category} · ${item.publishedAt}`}
+                                fallbackTitle={item.title}
+                                onOpenLightbox={setLightboxImage}
+                              />
+                            </div>
+                            <div className="flex flex-1 flex-col justify-between gap-3">
+                              <div>
+                                <p className="text-xs font-semibold text-[#5B21B6]">
+                                  {item.category} · {item.publishedAt}
+                                  {item.isDemo ? ' · Demonstração' : ''}
+                                </p>
+                                <h3 className="mt-1 font-serif text-base font-bold text-[#2E1065]">
+                                  {item.title}
+                                </h3>
+                                <p className="mt-1.5 text-sm text-stone-600 line-clamp-2">
+                                  {item.excerpt}
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-purple-50">
+                                <PublicationActionBar
+                                  entityType="news"
+                                  entityId={item.id}
+                                  summary={summary}
+                                  session={session}
+                                  commentsExpanded={commentsOpen}
+                                  onRequireAuth={onOpenAuth}
+                                  onToggleComments={() =>
+                                    toggleCardComments('news', item.id, item.engagement)
+                                  }
+                                  onSummaryChange={(next) =>
+                                    handleSummaryChange('news', item.id, next)
+                                  }
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => openArticleModal(item)}
+                                  className="text-xs font-bold text-[#5B21B6] hover:underline"
+                                >
+                                  Ler artigo completo →
+                                </button>
+                              </div>
+                            </div>
                           </div>
-                          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setSelectedArticle(item)}
-                              className="text-xs font-bold text-[#5B21B6] hover:underline"
-                            >
-                              Ler artigo completo →
-                            </button>
-                            <PublicationEngagementBadge
-                              summary={item.engagement}
-                              onClick={() => setSelectedArticle(item)}
-                            />
-                          </div>
-                        </div>
-                      </article>
-                    ))}
+
+                          {commentsOpen && (
+                            <div className="rounded-xl border border-purple-100 bg-[#FAF7FF]/80 p-3.5">
+                              <PublicationFeedbackPanel
+                                entityType="news"
+                                entityId={item.id}
+                                initialSummary={summary}
+                                session={session}
+                                compact
+                                showActionBar={false}
+                                onRequireAuth={onOpenAuth}
+                                onEngagementUpdated={(next) => {
+                                  if (next) handleSummaryChange('news', item.id, next);
+                                }}
+                              />
+                            </div>
+                          )}
+                        </article>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1076,138 +1361,84 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
             </div>
           ) : (
             <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
-              {filteredProjects.map((proj) => (
-                <article
-                  key={proj.id}
-                  className="flex flex-col overflow-hidden rounded-2xl border border-purple-100 bg-white shadow-xs"
-                >
-                  <div className="aspect-[4/3] w-full overflow-hidden bg-purple-50">
-                    <SafeImage
-                      src={proj.imageUrl}
-                      alt={proj.title}
-                      fallbackTitle={proj.title}
-                      className="h-full w-full object-cover"
-                    />
-                  </div>
-                  <div className="flex flex-1 flex-col justify-between p-5">
-                    <div>
-                      <p className="text-xs font-semibold text-[#5B21B6]">
-                        {proj.category} · {proj.status} · {proj.location}
-                      </p>
-                      <h2 className="mt-2 font-serif text-lg font-bold text-[#2E1065]">
-                        {proj.title}
-                      </h2>
-                      <p className="mt-2 text-sm text-stone-600 line-clamp-3">{proj.description}</p>
-                      <div className="mt-3 text-xs text-stone-500 tabular-nums">
-                        Início: {proj.startDate}
-                        {proj.endDate ? ` · Conclusão: ${proj.endDate}` : ''}
-                      </div>
-                    </div>
-                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-purple-50">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedProject(proj)}
-                        className="inline-flex items-center gap-1.5 text-xs font-bold text-[#5B21B6] hover:underline"
-                      >
-                        Ver objectivos e resultados →
-                      </button>
-                      <PublicationEngagementBadge
-                        summary={proj.engagement}
-                        onClick={() => setSelectedProject(proj)}
+              {filteredProjects.map((proj) => {
+                const summary = getSummary('project', proj.id, proj.engagement);
+                const commentsOpen = expandedCardCommentsKey === `project:${proj.id}`;
+                return (
+                  <article
+                    key={proj.id}
+                    className="flex flex-col overflow-hidden rounded-2xl border border-purple-100 bg-white shadow-xs"
+                  >
+                    <div className="aspect-[4/3] w-full overflow-hidden bg-purple-50">
+                      <InteractivePhoto
+                        src={proj.imageUrl || ''}
+                        alt={proj.title}
+                        caption={`${proj.category} · ${proj.location}`}
+                        fallbackTitle={proj.title}
+                        onOpenLightbox={setLightboxImage}
                       />
                     </div>
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
+                    <div className="flex flex-1 flex-col justify-between p-5 space-y-4">
+                      <div>
+                        <p className="text-xs font-semibold text-[#5B21B6]">
+                          {proj.category} · {proj.status} · {proj.location}
+                        </p>
+                        <h2 className="mt-2 font-serif text-lg font-bold text-[#2E1065]">
+                          {proj.title}
+                        </h2>
+                        <p className="mt-2 text-sm text-stone-600 line-clamp-3">{proj.description}</p>
+                        <div className="mt-3 text-xs text-stone-500 tabular-nums">
+                          Início: {proj.startDate}
+                          {proj.endDate ? ` · Conclusão: ${proj.endDate}` : ''}
+                        </div>
+                      </div>
 
-      {/* ===================================================================== */}
-      {/* EDUCATION & COMMUNITY CAPACITY VIEW (NAV: FORMAÇÃO)                   */}
-      {/* ===================================================================== */}
-      {activePage === 'education' && (
-        <section className="mx-auto max-w-[1380px] px-4 py-12 sm:px-6 lg:px-8 space-y-10">
-          <div className="border-b border-purple-100 pb-6 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
-            <div>
-              <p className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#5B21B6]">
-                Educação, Mentoria e Acção Comunitária
-              </p>
-              <h1 className="mt-2 font-serif text-3xl font-bold text-[#2E1065]">
-                Iniciativas de Educação e Liderança
-              </h1>
-              <p className="mt-2 max-w-2xl text-sm text-stone-600">
-                Projectos, rodas de conversa e actividades comunitárias focadas na permanência
-                escolar, cidadania, prevenção à violência e empoderamento das raparigas.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenAuth}
-              className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#5B21B6] to-[#4C1D95] px-5 py-2.5 text-xs font-bold text-white shadow-sm whitespace-nowrap shrink-0"
-            >
-              Participar como Membro ou Voluntária
-            </button>
-          </div>
+                      <div className="space-y-3 pt-3 border-t border-purple-50">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <PublicationActionBar
+                            entityType="project"
+                            entityId={proj.id}
+                            summary={summary}
+                            session={session}
+                            commentsExpanded={commentsOpen}
+                            onRequireAuth={onOpenAuth}
+                            onToggleComments={() =>
+                              toggleCardComments('project', proj.id, proj.engagement)
+                            }
+                            onSummaryChange={(next) =>
+                              handleSummaryChange('project', proj.id, next)
+                            }
+                          />
+                          <button
+                            type="button"
+                            onClick={() => openProjectModal(proj)}
+                            className="inline-flex items-center gap-1.5 text-xs font-bold text-[#5B21B6] hover:underline"
+                          >
+                            Ver detalhes →
+                          </button>
+                        </div>
 
-          <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
-            {data.projects.map((proj) => (
-              <article
-                key={proj.id}
-                className="flex flex-col overflow-hidden rounded-2xl border border-purple-100 bg-white shadow-xs"
-              >
-                <div className="aspect-[4/3] w-full overflow-hidden bg-purple-50">
-                  <SafeImage
-                    src={proj.imageUrl}
-                    alt={proj.title}
-                    fallbackTitle={proj.title}
-                    className="h-full w-full object-cover"
-                  />
-                </div>
-                <div className="flex flex-1 flex-col justify-between p-5">
-                  <div>
-                    <p className="text-xs font-semibold text-[#5B21B6]">
-                      {proj.category} · {proj.status}
-                    </p>
-                    <h2 className="mt-2 font-serif text-lg font-bold text-[#2E1065]">
-                      {proj.title}
-                    </h2>
-                    <p className="mt-2 text-sm text-stone-600">{proj.description}</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedProject(proj)}
-                    className="mt-4 inline-flex items-center gap-1.5 text-xs font-bold text-[#5B21B6] hover:underline"
-                  >
-                    Ver detalhes da iniciativa →
-                  </button>
-                </div>
-              </article>
-            ))}
-          </div>
-
-          {data.activities.length > 0 && (
-            <div className="rounded-2xl border border-purple-100 bg-[#FAF7FF]/60 p-6">
-              <h2 className="font-serif text-xl font-bold text-[#2E1065]">
-                Sessões e Actividades Realizadas
-              </h2>
-              <div className="mt-4 divide-y divide-purple-100">
-                {data.activities.map((act) => (
-                  <div
-                    key={act.id}
-                    className="py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
-                  >
-                    <div>
-                      <p className="text-sm font-bold text-[#2E1065]">{act.title}</p>
-                      <p className="text-xs text-stone-600 mt-0.5">{act.description}</p>
+                        {commentsOpen && (
+                          <div className="rounded-xl border border-purple-100 bg-[#FAF7FF]/80 p-3.5">
+                            <PublicationFeedbackPanel
+                              entityType="project"
+                              entityId={proj.id}
+                              initialSummary={summary}
+                              session={session}
+                              compact
+                              showActionBar={false}
+                              onRequireAuth={onOpenAuth}
+                              onEngagementUpdated={(next) => {
+                                if (next) handleSummaryChange('project', proj.id, next);
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
                     </div>
-                    <span className="text-xs font-semibold text-[#5B21B6] tabular-nums">
-                      {act.activityDate} · {act.location}
-                    </span>
-                  </div>
-                ))}
-              </div>
+                  </article>
+                );
+              })}
             </div>
           )}
         </section>
@@ -1266,56 +1497,92 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
             </div>
           ) : (
             <div className="mt-8 grid grid-cols-1 gap-8 md:grid-cols-2">
-              {filteredNews.map((item) => (
-                <article
-                  key={item.id}
-                  className="flex flex-col overflow-hidden rounded-2xl border border-purple-100 bg-white shadow-xs"
-                >
-                  <div className="aspect-[16/9] w-full overflow-hidden bg-purple-50">
-                    <SafeImage
-                      src={item.coverImage}
-                      alt={item.title}
-                      className="h-full w-full object-cover"
-                    />
-                  </div>
-                  <div className="flex flex-1 flex-col justify-between p-6">
-                    <div>
-                      <p className="text-xs font-semibold text-[#5B21B6]">
-                        {item.category} · {item.publishedAt} · Por {item.authorName}
-                      </p>
-                      <h2 className="mt-2 font-serif text-xl font-bold text-[#2E1065]">
-                        {item.title}
-                      </h2>
-                      <p className="mt-2.5 text-sm leading-relaxed text-stone-600">
-                        {item.excerpt}
-                      </p>
+              {filteredNews.map((item) => {
+                const summary = getSummary('news', item.id, item.engagement);
+                const commentsOpen = expandedCardCommentsKey === `news:${item.id}`;
+                return (
+                  <article
+                    key={item.id}
+                    className="flex flex-col overflow-hidden rounded-2xl border border-purple-100 bg-white shadow-xs"
+                  >
+                    <div className="aspect-[16/9] w-full overflow-hidden bg-purple-50">
+                      <InteractivePhoto
+                        src={item.coverImage || ''}
+                        alt={item.title}
+                        caption={`${item.category} · ${item.publishedAt} · ${item.authorName}`}
+                        fallbackTitle={item.title}
+                        onOpenLightbox={setLightboxImage}
+                      />
                     </div>
-                    <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-purple-100 pt-4">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedArticle(item)}
-                        className="text-xs font-bold text-[#5B21B6] hover:underline"
-                      >
-                        Ler e comentar →
-                      </button>
-                      <div className="flex items-center gap-3">
-                        <PublicationEngagementBadge
-                          summary={item.engagement}
-                          onClick={() => setSelectedArticle(item)}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleShareArticle(item)}
-                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-600 hover:text-[#5B21B6]"
-                        >
-                          <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          {copiedArticleId === item.id ? 'Copiada' : 'Partilhar'}
-                        </button>
+                    <div className="flex flex-1 flex-col justify-between p-6 space-y-4">
+                      <div>
+                        <p className="text-xs font-semibold text-[#5B21B6]">
+                          {item.category} · {item.publishedAt} · Por {item.authorName}
+                        </p>
+                        <h2 className="mt-2 font-serif text-xl font-bold text-[#2E1065]">
+                          {item.title}
+                        </h2>
+                        <p className="mt-2.5 text-sm leading-relaxed text-stone-600">
+                          {item.excerpt}
+                        </p>
+                      </div>
+
+                      <div className="space-y-3 border-t border-purple-100 pt-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <PublicationActionBar
+                            entityType="news"
+                            entityId={item.id}
+                            summary={summary}
+                            session={session}
+                            commentsExpanded={commentsOpen}
+                            onRequireAuth={onOpenAuth}
+                            onToggleComments={() =>
+                              toggleCardComments('news', item.id, item.engagement)
+                            }
+                            onSummaryChange={(next) =>
+                              handleSummaryChange('news', item.id, next)
+                            }
+                          />
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={() => openArticleModal(item)}
+                              className="text-xs font-bold text-[#5B21B6] hover:underline"
+                            >
+                              Ler artigo →
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleShareArticle(item)}
+                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-600 hover:text-[#5B21B6]"
+                            >
+                              <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              {copiedArticleId === item.id ? 'Copiada' : 'Partilhar'}
+                            </button>
+                          </div>
+                        </div>
+
+                        {commentsOpen && (
+                          <div className="rounded-xl border border-purple-100 bg-[#FAF7FF]/80 p-4">
+                            <PublicationFeedbackPanel
+                              entityType="news"
+                              entityId={item.id}
+                              initialSummary={summary}
+                              session={session}
+                              compact
+                              showActionBar={false}
+                              onRequireAuth={onOpenAuth}
+                              onEngagementUpdated={(next) => {
+                                if (next) handleSummaryChange('news', item.id, next);
+                              }}
+                            />
+                          </div>
+                        )}
                       </div>
                     </div>
-                  </div>
-                </article>
-              ))}
+                  </article>
+                );
+              })}
             </div>
           )}
         </section>
@@ -1342,65 +1609,119 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
               {data.events.map((ev) => {
                 const countRegs = ev.registeredCount ?? 0;
                 const isFull = ev.maxParticipants !== null && countRegs >= ev.maxParticipants;
+                const summary = getSummary('event', ev.id, ev.engagement);
+                const commentsOpen = expandedCardCommentsKey === `event:${ev.id}`;
                 return (
                   <div
                     key={ev.id}
-                    className="flex flex-col justify-between rounded-2xl border border-purple-100 bg-white p-6 shadow-xs"
+                    className="flex flex-col justify-between overflow-hidden rounded-2xl border border-purple-100 bg-white shadow-xs"
                   >
-                    <div>
-                      <p className="text-xs font-semibold text-[#5B21B6]">
-                        {ev.category} · Estado: {ev.status}
-                        {ev.isDemo ? ' · Demonstração' : ''}
-                      </p>
-                      <h2 className="mt-2 font-serif text-xl font-bold text-[#2E1065]">
-                        {ev.title}
-                      </h2>
-                      <p className="mt-2 text-sm leading-relaxed text-stone-600">
-                        {ev.description}
-                      </p>
-                      <div className="mt-4 space-y-1.5 text-xs text-stone-700 tabular-nums">
-                        <p className="flex items-center gap-2">
-                          <Calendar className="h-4 w-4 text-[#5B21B6]" aria-hidden="true" />
-                          <span>
-                            {ev.eventDate} às {ev.eventTime}
-                          </span>
-                        </p>
-                        <p className="flex items-center gap-2">
-                          <MapPin className="h-4 w-4 text-[#5B21B6]" aria-hidden="true" />
-                          <span>{ev.location}</span>
-                        </p>
-                        <p className="flex items-center gap-2">
-                          <Users className="h-4 w-4 text-[#5B21B6]" aria-hidden="true" />
-                          <span>
-                            Inscritas: {countRegs}
-                            {ev.maxParticipants ? ` / ${ev.maxParticipants} vagas` : ''}
-                          </span>
-                        </p>
+                    {ev.imageUrl && (
+                      <div className="aspect-[16/9] w-full overflow-hidden bg-purple-50">
+                        <InteractivePhoto
+                          src={ev.imageUrl}
+                          alt={ev.title}
+                          caption={`${ev.eventDate} · ${ev.location}`}
+                          fallbackTitle={ev.title}
+                          onOpenLightbox={setLightboxImage}
+                        />
                       </div>
-                    </div>
+                    )}
+                    <div className="flex flex-1 flex-col justify-between p-6 space-y-4">
+                      <div>
+                        <p className="text-xs font-semibold text-[#5B21B6]">
+                          {ev.category} · Estado: {ev.status}
+                          {ev.isDemo ? ' · Demonstração' : ''}
+                        </p>
+                        <h2 className="mt-2 font-serif text-xl font-bold text-[#2E1065]">
+                          {ev.title}
+                        </h2>
+                        <p className="mt-2 text-sm leading-relaxed text-stone-600">
+                          {ev.description}
+                        </p>
+                        <div className="mt-4 space-y-1.5 text-xs text-stone-700 tabular-nums">
+                          <p className="flex items-center gap-2">
+                            <Calendar className="h-4 w-4 text-[#5B21B6]" aria-hidden="true" />
+                            <span>
+                              {ev.eventDate} às {ev.eventTime}
+                            </span>
+                          </p>
+                          <p className="flex items-center gap-2">
+                            <MapPin className="h-4 w-4 text-[#5B21B6]" aria-hidden="true" />
+                            <span>{ev.location}</span>
+                          </p>
+                          <p className="flex items-center gap-2">
+                            <Users className="h-4 w-4 text-[#5B21B6]" aria-hidden="true" />
+                            <span>
+                              Inscritas: {countRegs}
+                              {ev.maxParticipants ? ` / ${ev.maxParticipants} vagas` : ''}
+                            </span>
+                          </p>
+                        </div>
+                      </div>
 
-                    <div className="mt-5 pt-4 border-t border-purple-100 flex flex-wrap items-center justify-between gap-3">
-                      <button
-                        type="button"
-                        disabled={ev.status === 'Cancelado' || isFull}
-                        onClick={() => {
-                          setRegisteringEvent(ev);
-                          setRegStatus(null);
-                          setRegName(session?.user.displayName ?? '');
-                          setRegEmail(session?.user.email ?? '');
-                        }}
-                        className="rounded-full bg-gradient-to-r from-[#5B21B6] to-[#4C1D95] px-5 py-2.5 text-xs font-bold text-white hover:from-[#4C1D95] hover:to-[#3B0764] disabled:bg-stone-300 disabled:text-stone-600"
-                      >
-                        {ev.status === 'Cancelado'
-                          ? 'Evento Cancelado'
-                          : isFull
-                            ? 'Lotação Esgotada'
-                            : 'Inscrever-me Online'}
-                      </button>
-                      <PublicationEngagementBadge
-                        summary={ev.engagement}
-                        onClick={() => setSelectedEventFeedback(ev)}
-                      />
+                      <div className="space-y-3 pt-4 border-t border-purple-100">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <PublicationActionBar
+                            entityType="event"
+                            entityId={ev.id}
+                            summary={summary}
+                            session={session}
+                            commentsExpanded={commentsOpen}
+                            onRequireAuth={onOpenAuth}
+                            onToggleComments={() =>
+                              toggleCardComments('event', ev.id, ev.engagement)
+                            }
+                            onSummaryChange={(next) =>
+                              handleSummaryChange('event', ev.id, next)
+                            }
+                          />
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openEventModal(ev)}
+                              className="text-xs font-bold text-[#5B21B6] hover:underline"
+                            >
+                              Ver detalhes
+                            </button>
+                            <button
+                              type="button"
+                              disabled={ev.status === 'Cancelado' || isFull}
+                              onClick={() => {
+                                setRegisteringEvent(ev);
+                                setRegStatus(null);
+                                setRegName(session?.user.displayName ?? '');
+                                setRegEmail(session?.user.email ?? '');
+                              }}
+                              className="rounded-full bg-gradient-to-r from-[#5B21B6] to-[#4C1D95] px-4 py-2 text-xs font-bold text-white hover:from-[#4C1D95] hover:to-[#3B0764] disabled:bg-stone-300 disabled:text-stone-600"
+                            >
+                              {ev.status === 'Cancelado'
+                                ? 'Evento Cancelado'
+                                : isFull
+                                  ? 'Lotação Esgotada'
+                                  : 'Inscrever-me Online'}
+                            </button>
+                          </div>
+                        </div>
+
+                        {commentsOpen && (
+                          <div className="rounded-xl border border-purple-100 bg-[#FAF7FF]/80 p-4">
+                            <PublicationFeedbackPanel
+                              entityType="event"
+                              entityId={ev.id}
+                              initialSummary={summary}
+                              session={session}
+                              compact
+                              showActionBar={false}
+                              onRequireAuth={onOpenAuth}
+                              onEngagementUpdated={(next) => {
+                                if (next) handleSummaryChange('event', ev.id, next);
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -1419,7 +1740,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
             <div>
               <h1 className="font-serif text-3xl font-bold text-[#2E1065]">Galeria Multimédia</h1>
               <p className="mt-2 text-sm text-stone-600">
-                Registos fotográficos publicados exclusivamente com consentimento verificado.
+                Clique em qualquer fotografia para ampliar. Registos publicados com consentimento verificado.
               </p>
             </div>
             <div className="flex flex-wrap gap-1.5">
@@ -1447,10 +1768,12 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                 className="overflow-hidden rounded-2xl border border-purple-100 bg-white shadow-xs"
               >
                 <div className="aspect-[4/3] w-full overflow-hidden bg-purple-50">
-                  <SafeImage
+                  <InteractivePhoto
                     src={item.mediaUrl}
                     alt={item.title}
-                    className="h-full w-full object-cover"
+                    caption={`${item.album} · ${item.caption}`}
+                    fallbackTitle={item.title}
+                    onOpenLightbox={setLightboxImage}
                   />
                 </div>
                 <figcaption className="p-4">
@@ -1687,15 +2010,36 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <div className="p-6 space-y-4 max-h-[75vh] overflow-y-auto text-sm text-stone-700">
+            <div className="p-6 space-y-5 max-h-[78vh] overflow-y-auto text-sm text-stone-700">
               <div className="aspect-[16/9] w-full overflow-hidden rounded-xl bg-purple-50">
-                <SafeImage
-                  src={selectedProject.imageUrl}
+                <InteractivePhoto
+                  src={selectedProject.imageUrl || ''}
                   alt={selectedProject.title}
-                  className="h-full w-full object-cover"
+                  caption={`${selectedProject.category} · ${selectedProject.location}`}
+                  fallbackTitle={selectedProject.title}
+                  onOpenLightbox={setLightboxImage}
                 />
               </div>
-              <p className="leading-relaxed">{selectedProject.description}</p>
+
+              {/* Prominent Star Likes, Views & Comments at visible top/body of modal */}
+              <PublicationFeedbackPanel
+                entityType="project"
+                entityId={selectedProject.id}
+                initialSummary={getSummary(
+                  'project',
+                  selectedProject.id,
+                  selectedProject.engagement,
+                )}
+                session={session}
+                onRequireAuth={onOpenAuth}
+                onEngagementUpdated={(next) => {
+                  if (next) handleSummaryChange('project', selectedProject.id, next);
+                }}
+              />
+
+              <p className="leading-relaxed border-t border-purple-100 pt-4">
+                {selectedProject.description}
+              </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-xl border border-purple-100 bg-[#FAF7FF] p-4 text-xs">
                 <div>
                   <span className="font-bold text-[#2E1065]">Localização:</span>{' '}
@@ -1731,14 +2075,6 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                   <p className="mt-1 leading-relaxed">{selectedProject.results}</p>
                 </div>
               )}
-
-              <PublicationFeedbackPanel
-                entityType="project"
-                entityId={selectedProject.id}
-                session={session}
-                onRequireAuth={onOpenAuth}
-                onEngagementUpdated={onRefreshPublic}
-              />
             </div>
           </div>
         </div>
@@ -1772,30 +2108,37 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                 {selectedArticle.title}
               </h2>
               <div className="aspect-[16/9] w-full overflow-hidden rounded-xl bg-purple-50">
-                <SafeImage
-                  src={selectedArticle.coverImage}
+                <InteractivePhoto
+                  src={selectedArticle.coverImage || ''}
                   alt={selectedArticle.title}
-                  className="h-full w-full object-cover"
+                  caption={`${selectedArticle.category} · ${selectedArticle.publishedAt}`}
+                  fallbackTitle={selectedArticle.title}
+                  onOpenLightbox={setLightboxImage}
                 />
               </div>
-              <div className="space-y-4 text-base leading-relaxed text-stone-700 whitespace-pre-line">
-                {selectedArticle.content}
-              </div>
 
+              {/* Prominent Star Likes, Views & Comments at visible top/body of modal */}
               <PublicationFeedbackPanel
                 entityType="news"
                 entityId={selectedArticle.id}
+                initialSummary={getSummary('news', selectedArticle.id, selectedArticle.engagement)}
                 session={session}
                 onRequireAuth={onOpenAuth}
-                onEngagementUpdated={onRefreshPublic}
+                onEngagementUpdated={(next) => {
+                  if (next) handleSummaryChange('news', selectedArticle.id, next);
+                }}
               />
+
+              <div className="space-y-4 border-t border-purple-100 pt-4 text-base leading-relaxed text-stone-700 whitespace-pre-line">
+                {selectedArticle.content}
+              </div>
             </div>
           </div>
         </div>
       )}
 
       {/* ===================================================================== */}
-      {/* EVENT DISCUSSION & STAR RATING MODAL                                  */}
+      {/* EVENT DISCUSSION & STAR LIKE MODAL                                    */}
       {/* ===================================================================== */}
       {selectedEventFeedback && (
         <div
@@ -1822,16 +2165,34 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <div className="p-6 max-h-[78vh] overflow-y-auto">
+            <div className="p-6 space-y-5 max-h-[78vh] overflow-y-auto">
+              {selectedEventFeedback.imageUrl && (
+                <div className="aspect-[16/9] w-full overflow-hidden rounded-xl bg-purple-50">
+                  <InteractivePhoto
+                    src={selectedEventFeedback.imageUrl}
+                    alt={selectedEventFeedback.title}
+                    caption={`${selectedEventFeedback.eventDate} · ${selectedEventFeedback.location}`}
+                    fallbackTitle={selectedEventFeedback.title}
+                    onOpenLightbox={setLightboxImage}
+                  />
+                </div>
+              )}
               <p className="text-sm leading-relaxed text-stone-600">
                 {selectedEventFeedback.description}
               </p>
               <PublicationFeedbackPanel
                 entityType="event"
                 entityId={selectedEventFeedback.id}
+                initialSummary={getSummary(
+                  'event',
+                  selectedEventFeedback.id,
+                  selectedEventFeedback.engagement,
+                )}
                 session={session}
                 onRequireAuth={onOpenAuth}
-                onEngagementUpdated={onRefreshPublic}
+                onEngagementUpdated={(next) => {
+                  if (next) handleSummaryChange('event', selectedEventFeedback.id, next);
+                }}
               />
             </div>
           </div>
@@ -1920,6 +2281,8 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
           </div>
         </div>
       )}
+
+      <ImageLightbox image={lightboxImage} onClose={() => setLightboxImage(null)} />
     </div>
   );
 };

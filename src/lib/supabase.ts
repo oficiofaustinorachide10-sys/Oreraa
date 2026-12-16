@@ -133,6 +133,11 @@ export async function getSupabaseSession(): Promise<Session | null> {
   return data.session ?? null;
 }
 
+export async function getSupabaseUser() {
+  const session = await getSupabaseSession();
+  return session?.user ?? null;
+}
+
 export async function getSupabaseAccessToken(): Promise<string | null> {
   const session = await getSupabaseSession();
   return session?.access_token ?? null;

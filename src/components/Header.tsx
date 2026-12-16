@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, Calendar, CheckCheck, Menu, Search, ShieldAlert, User, X } from 'lucide-react';
+import { Bell, Calendar, CheckCheck, Menu, Search, ShieldAlert, User, Users, X } from 'lucide-react';
 import { OreraLogo } from './OreraLogo';
 import type { NotificationItem, SessionData } from '../types/orera';
 
@@ -10,7 +10,6 @@ export type PublicPage =
   | 'news'
   | 'events'
   | 'gallery'
-  | 'education'
   | 'partners'
   | 'contact';
 
@@ -20,6 +19,7 @@ interface HeaderProps {
   activeArea: WorkspaceArea;
   activePublicPage: PublicPage;
   session: SessionData | null;
+  activeMembersCount: number;
   notifications: NotificationItem[];
   unreadCount: number;
   onNavigatePublic: (page: PublicPage) => void;
@@ -38,7 +38,6 @@ const NAV_ITEMS: Array<{ id: PublicPage; label: string }> = [
   { id: 'news', label: 'Notícias' },
   { id: 'events', label: 'Eventos' },
   { id: 'gallery', label: 'Galeria' },
-  { id: 'education', label: 'Formação' },
   { id: 'partners', label: 'Parceiros' },
   { id: 'contact', label: 'Contactos' },
 ];
@@ -47,6 +46,7 @@ export const Header: React.FC<HeaderProps> = ({
   activeArea,
   activePublicPage,
   session,
+  activeMembersCount,
   notifications,
   unreadCount,
   onNavigatePublic,
@@ -165,8 +165,19 @@ export const Header: React.FC<HeaderProps> = ({
           })}
         </nav>
 
-        {/* Right: Search + Event Notifications Bell (for Google/Supabase accounts) + Red SOS + Purple Member Area */}
+        {/* Right: Active Members Live Counter + Search + Notifications + SOS + Profile/Area */}
         <div className="flex items-center gap-2 shrink-0">
+          <div
+            className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-purple-200 bg-[#FAF7FF] px-3 py-1.5 text-xs font-bold text-[#3B0764] shrink-0"
+            title="Contas activas e seguidores da plataforma ORERA em tempo real"
+          >
+            <Users className="h-3.5 w-3.5 text-[#5B21B6]" aria-hidden="true" />
+            <span className="tabular-nums">{activeMembersCount}</span>
+            <span className="hidden 2xl:inline font-semibold text-[#5B21B6]">
+              {activeMembersCount === 1 ? 'membro activo' : 'membros activos'}
+            </span>
+          </div>
+
           <button
             type="button"
             onClick={onOpenSearch}
@@ -307,10 +318,31 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             onClick={handleReservedClick}
-            className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#5B21B6] to-[#4C1D95] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:from-[#4C1D95] hover:to-[#3B0764] transition-all whitespace-nowrap shrink-0"
+            className="hidden sm:inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#5B21B6] to-[#4C1D95] pl-2.5 pr-4 py-1.5 text-xs font-semibold text-white shadow-sm hover:from-[#4C1D95] hover:to-[#3B0764] transition-all whitespace-nowrap shrink-0"
+            title={session ? `${session.user.displayName} (${session.user.email})` : 'Entrar com Google'}
           >
-            <User className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{session ? 'Minha Área' : 'Área de Membros'}</span>
+            {session ? (
+              <>
+                <span className="flex h-6 w-6 items-center justify-center overflow-hidden rounded-full bg-white/20 ring-1 ring-white/40 shrink-0">
+                  {session.user.avatarUrl ? (
+                    <img
+                      src={session.user.avatarUrl}
+                      alt={session.user.displayName}
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <User className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                </span>
+                <span className="max-w-[115px] truncate">{session.user.displayName}</span>
+              </>
+            ) : (
+              <>
+                <User className="h-3.5 w-3.5 shrink-0 ml-1" aria-hidden="true" />
+                <span>Entrar / Membros</span>
+              </>
+            )}
           </button>
 
           <button
@@ -362,26 +394,49 @@ export const Header: React.FC<HeaderProps> = ({
             ))}
           </div>
 
-          <div className="mt-4 border-t border-purple-100 pt-3 flex flex-col sm:flex-row gap-2">
-            <button
-              type="button"
-              onClick={handleReservedClick}
-              className="flex-1 inline-flex items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#5B21B6] to-[#4C1D95] px-4 py-2.5 text-sm font-semibold text-white"
-            >
-              <User className="h-4 w-4" aria-hidden="true" />
-              {session ? `Minha Área (${session.user.displayName})` : 'Área de Membros'}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                onOpenSearch();
-              }}
-              className="inline-flex items-center justify-center gap-2 rounded-full border border-purple-200 px-4 py-2.5 text-sm font-semibold text-[#4C1D95]"
-            >
-              <Search className="h-4 w-4" aria-hidden="true" />
-              Pesquisar
-            </button>
+          <div className="mt-4 border-t border-purple-100 pt-3 space-y-2.5">
+            <div className="flex items-center justify-between rounded-xl bg-[#FAF7FF] px-3 py-2 text-xs font-semibold text-[#3B0764]">
+              <span className="inline-flex items-center gap-1.5">
+                <Users className="h-3.5 w-3.5 text-[#5B21B6]" aria-hidden="true" />
+                Comunidade activa na ORERA
+              </span>
+              <span className="font-bold tabular-nums text-[#5B21B6]">
+                {activeMembersCount} {activeMembersCount === 1 ? 'membro' : 'membros'}
+              </span>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <button
+                type="button"
+                onClick={handleReservedClick}
+                className="flex-1 inline-flex items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#5B21B6] to-[#4C1D95] px-4 py-2.5 text-sm font-semibold text-white"
+              >
+                {session?.user.avatarUrl ? (
+                  <img
+                    src={session.user.avatarUrl}
+                    alt={session.user.displayName}
+                    referrerPolicy="no-referrer"
+                    className="h-5 w-5 rounded-full object-cover ring-1 ring-white/50"
+                  />
+                ) : (
+                  <User className="h-4 w-4" aria-hidden="true" />
+                )}
+                <span className="truncate">
+                  {session ? `Minha Área (${session.user.displayName})` : 'Entrar com Google'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onOpenSearch();
+                }}
+                className="inline-flex items-center justify-center gap-2 rounded-full border border-purple-200 px-4 py-2.5 text-sm font-semibold text-[#4C1D95]"
+              >
+                <Search className="h-4 w-4" aria-hidden="true" />
+                Pesquisar
+              </button>
+            </div>
           </div>
         </div>
       )}

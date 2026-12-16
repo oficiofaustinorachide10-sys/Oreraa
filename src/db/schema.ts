@@ -23,6 +23,7 @@ export const users = pgTable('users', {
   photoConsent: boolean('photo_consent').notNull().default(false),
   isMinor: boolean('is_minor').notNull().default(false),
   guardianConsent: boolean('guardian_consent').notNull().default(false),
+  profileCompleted: boolean('profile_completed').notNull().default(false),
   notificationPrefs: jsonb('notification_prefs').$type<{
     emailAlerts: boolean;
     eventAlerts: boolean;
@@ -362,6 +363,23 @@ export const publicationStars = pgTable(
       table.entityType,
       table.entityId,
       table.userId,
+    ),
+  ],
+);
+
+export const publicationViews = pgTable(
+  'publication_views',
+  {
+    id: serial('id').primaryKey(),
+    entityType: text('entity_type').notNull(),
+    entityId: integer('entity_id').notNull(),
+    viewsCount: integer('views_count').notNull().default(0),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('publication_views_entity_idx').on(
+      table.entityType,
+      table.entityId,
     ),
   ],
 );

@@ -40,6 +40,9 @@ export interface PublicationSummary {
   averageStars: number;
   ratingsCount: number;
   totalStars: number;
+  likesCount: number;
+  userLiked: boolean;
+  viewsCount: number;
   commentsCount: number;
   userRating?: number | null;
 }
@@ -48,7 +51,7 @@ export interface PublicationComment {
   id: number;
   entityType: PublicationEntityType;
   entityId: number;
-  userId: number;
+  userId: number | string;
   authorName: string;
   authorAvatar: string | null;
   content: string;
@@ -189,6 +192,7 @@ export interface UserProfile {
   photoConsent: boolean;
   isMinor: boolean;
   guardianConsent: boolean;
+  profileCompleted?: boolean;
   notificationPrefs: {
     emailAlerts: boolean;
     eventAlerts: boolean;
@@ -221,6 +225,8 @@ export interface SessionData {
   card: MemberCardInfo | null;
   partner: PartnerItem | null;
   unreadNotifications: number;
+  needsDisplayNameSetup?: boolean;
+  isReturningUser?: boolean;
 }
 
 export interface PublicBootstrapData {
@@ -233,4 +239,5 @@ export interface PublicBootstrapData {
   gallery: GalleryItem[];
   documents: DocumentItem[];
   announcements: AnnouncementItem[];
+  activeMembersCount?: number;
 }

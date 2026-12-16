@@ -18,7 +18,7 @@ export const createPool = () => {
         ? {
             connectionString: process.env['DATABASE_URL'],
             max: 10,
-            connectionTimeoutMillis: 15000,
+            connectionTimeoutMillis: 4000,
           }
         : {
             host: process.env['SQL_HOST'],
@@ -26,7 +26,7 @@ export const createPool = () => {
             password: process.env['SQL_PASSWORD'],
             database: process.env['SQL_DB_NAME'],
             max: 10,
-            connectionTimeoutMillis: 15000,
+            connectionTimeoutMillis: 4000,
           },
     );
 
@@ -37,19 +37,61 @@ export const createPool = () => {
   return global._postgresPool;
 };
 
-let dbInstance: NodePgDatabase<typeof schema>;
+let activeDb: NodePgDatabase<typeof schema>;
+let postgresAvailable: boolean | null = hasDatabaseConfig ? null : false;
+let readinessPromise: Promise<boolean> | null = null;
 
 if (hasDatabaseConfig) {
   try {
     const pool = createPool();
-    dbInstance = drizzle(pool, { schema });
+    activeDb = drizzle(pool, { schema });
   } catch {
-    console.warn('[AI Studio] Database connection failed — using in-memory mock');
-    dbInstance = createMockDb(schema) as unknown as NodePgDatabase<typeof schema>;
+    console.warn('[ORERA] Database connection failed — using in-memory fallback');
+    postgresAvailable = false;
+    activeDb = createMockDb(schema) as unknown as NodePgDatabase<typeof schema>;
   }
 } else {
-  console.warn('[AI Studio] Database not configured — using in-memory mock');
-  dbInstance = createMockDb(schema) as unknown as NodePgDatabase<typeof schema>;
+  console.warn('[ORERA] Database not configured — using in-memory fallback');
+  activeDb = createMockDb(schema) as unknown as NodePgDatabase<typeof schema>;
 }
 
-export const db = dbInstance;
+export async function ensureDatabaseReady(): Promise<boolean> {
+  if (postgresAvailable !== null) {
+    return postgresAvailable;
+  }
+  if (readinessPromise) {
+    return readinessPromise;
+  }
+
+  readinessPromise = (async () => {
+    try {
+      const pool = createPool();
+      await pool.query('SELECT 1');
+      postgresAvailable = true;
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[ORERA] PostgreSQL unavailable (${msg}) — switching to in-memory database`);
+      postgresAvailable = false;
+      activeDb = createMockDb(schema) as unknown as NodePgDatabase<typeof schema>;
+      const badPool = global._postgresPool;
+      global._postgresPool = undefined;
+      if (badPool) {
+        void badPool.end().catch(() => {});
+      }
+      return false;
+    } finally {
+      readinessPromise = null;
+    }
+  })();
+
+  return readinessPromise;
+}
+
+export const db: NodePgDatabase<typeof schema> = new Proxy({} as NodePgDatabase<typeof schema>, {
+  get(_target, prop) {
+    const target = activeDb as unknown as Record<PropertyKey, unknown>;
+    const value = Reflect.get(target, prop, target);
+    return typeof value === 'function' ? value.bind(target) : value;
+  },
+});

@@ -139,6 +139,21 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   };
 
   useEffect(() => {
+    setDisplayName(session.user.displayName);
+    setPhone(session.user.phone ?? '');
+    setProvince(session.user.province ?? '');
+    setDistrict(session.user.district ?? '');
+    setBio(session.user.bio ?? '');
+    setAvatarUrl(session.user.avatarUrl ?? '');
+    setPhotoConsent(session.user.photoConsent);
+    setIsMinor(session.user.isMinor);
+    setGuardianConsent(session.user.guardianConsent);
+    if (session.user.notificationPrefs) {
+      setPrefs(session.user.notificationPrefs);
+    }
+  }, [session.user]);
+
+  useEffect(() => {
     loadDashboard();
   }, []);
 
@@ -231,9 +246,25 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
       {/* Workspace Top Bar */}
       <div className="border-b border-stone-200 bg-white no-print">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
-          <div>
-            <p className="text-xs text-stone-500">Área Privada de Membros · Perfil: {session.user.role}</p>
-            <h1 className="text-lg font-bold text-stone-950">{session.user.displayName}</h1>
+          <div className="flex items-center gap-3">
+            <div className="h-10 w-10 overflow-hidden rounded-full border border-purple-200 bg-purple-100 flex items-center justify-center shrink-0">
+              {session.user.avatarUrl ? (
+                <img
+                  src={session.user.avatarUrl}
+                  alt={session.user.displayName}
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <User className="h-5 w-5 text-[#5B21B6]" aria-hidden="true" />
+              )}
+            </div>
+            <div>
+              <p className="text-xs text-stone-500">
+                Área Privada de Membros · {session.user.email} · Perfil: {session.user.role}
+              </p>
+              <h1 className="text-lg font-bold text-stone-950">{session.user.displayName}</h1>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

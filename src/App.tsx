@@ -1,12 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Search, X } from 'lucide-react';
+import type { Session as SupabaseSession, User as SupabaseUser } from '@supabase/supabase-js';
+import { CheckCircle2, Search, Sparkles, User, X } from 'lucide-react';
 import {
   authFetch,
+  getCurrentAuthUser,
   hasActiveAuthSession,
   isEmbeddedPreview,
   signInWithGoogleDirectRedirect,
   subscribeAuthChanges,
 } from './lib/authClient';
+import {
+  fetchAllSupabaseEngagementMaps,
+  fetchSupabaseActiveMembersCount,
+  saveSupabaseDisplayName,
+  subscribeActiveMembersRealtime,
+  subscribeGlobalEngagementRealtime,
+  syncSupabaseProfile,
+} from './lib/supabaseData';
 import { AdminWorkspace } from './components/AdminWorkspace';
 import { AuthModal } from './components/AuthModal';
 import { CardVerifyView } from './components/CardVerifyView';
@@ -15,23 +25,64 @@ import { Header, type PublicPage, type WorkspaceArea } from './components/Header
 import { MemberWorkspace } from './components/MemberWorkspace';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PartnerWorkspace } from './components/PartnerWorkspace';
+import { ProfileOnboardingModal } from './components/ProfileOnboardingModal';
 import { PublicPortal } from './components/PublicPortal';
 import { SOSModal } from './components/SOSModal';
 import { FALLBACK_PUBLIC_DATA } from './data/fallbackPublicData';
-import type { NotificationItem, PublicBootstrapData, SessionData } from './types/orera';
+import type {
+  AppRole,
+  NotificationItem,
+  PublicationEntityType,
+  PublicationSummary,
+  PublicBootstrapData,
+  SessionData,
+} from './types/orera';
+
+function mergeEngagement(
+  base: PublicationSummary | undefined,
+  sb: PublicationSummary | undefined,
+): PublicationSummary | undefined {
+  if (!base && !sb) return undefined;
+  if (!base) return sb;
+  if (!sb) return base;
+  return {
+    averageStars: sb.likesCount > 0 ? 5 : base.averageStars,
+    ratingsCount: Math.max(base.ratingsCount ?? 0, sb.ratingsCount ?? 0),
+    totalStars: Math.max(base.totalStars ?? 0, sb.totalStars ?? 0),
+    likesCount: Math.max(base.likesCount ?? 0, sb.likesCount ?? 0),
+    userLiked: sb.userLiked || base.userLiked,
+    viewsCount: Math.max(base.viewsCount ?? 0, sb.viewsCount ?? 0),
+    commentsCount: Math.max(base.commentsCount ?? 0, sb.commentsCount ?? 0),
+    userRating: sb.userLiked || base.userLiked ? 5 : null,
+  };
+}
 
 export default function App() {
   const [publicData, setPublicData] = useState<PublicBootstrapData>(FALLBACK_PUBLIC_DATA);
   const [loadingPublic, setLoadingPublic] = useState(true);
   const [publicError, setPublicError] = useState<string | null>(null);
+  const [activeMembersCount, setActiveMembersCount] = useState<number>(1);
 
   const [session, setSession] = useState<SessionData | null>(null);
+  const [authUser, setAuthUser] = useState<SupabaseUser | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [welcomeBanner, setWelcomeBanner] = useState<{
+    title: string;
+    subtitle: string;
+    avatarUrl?: string | null;
+  } | null>(null);
+  const welcomedUserRef = useRef<string | null>(null);
+
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const seenNotifIdsRef = useRef<Set<number>>(new Set());
 
   const [activeArea, setActiveArea] = useState<WorkspaceArea>('public');
   const [activePublicPage, setActivePublicPage] = useState<PublicPage>('home');
+  const [deepLinkTarget, setDeepLinkTarget] = useState<{
+    entityType: PublicationEntityType;
+    entityId: number;
+  } | null>(null);
 
   const [sosOpen, setSosOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
@@ -39,26 +90,90 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [verifyToken, setVerifyToken] = useState<string | null>(null);
 
-  const fetchPublicBootstrap = useCallback(async () => {
-    try {
-      setPublicError(null);
-      const signedIn = await hasActiveAuthSession();
-      const res = signedIn
-        ? await authFetch('./api/public/bootstrap').catch(() => fetch('./api/public/bootstrap'))
-        : await fetch('./api/public/bootstrap');
-      const contentType = res.headers.get('content-type') || '';
-      if (!res.ok || !contentType.includes('application/json')) {
-        setPublicData(FALLBACK_PUBLIC_DATA);
-        return;
+  const showWelcomeToast = useCallback(
+    (title: string, subtitle: string, avatarUrl?: string | null) => {
+      setWelcomeBanner({ title, subtitle, avatarUrl });
+      window.setTimeout(() => {
+        setWelcomeBanner((curr) => (curr?.title === title ? null : curr));
+      }, 6500);
+    },
+    [],
+  );
+
+  const refreshActiveMembersCount = useCallback(async (backendCount?: number) => {
+    const sbCount = await fetchSupabaseActiveMembersCount();
+    let apiCount = backendCount;
+
+    if (typeof apiCount !== 'number') {
+      try {
+        const res = await fetch('./api/public/stats');
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json')) {
+          const json = (await res.json()) as { activeMembersCount?: number };
+          if (typeof json.activeMembersCount === 'number') {
+            apiCount = json.activeMembersCount;
+          }
+        }
+      } catch {
+        // Static deploy without /api
       }
-      const json = (await res.json()) as PublicBootstrapData;
-      setPublicData(json);
-    } catch {
-      setPublicData(FALLBACK_PUBLIC_DATA);
-    } finally {
-      setLoadingPublic(false);
     }
+
+    setActiveMembersCount((prev) => Math.max(prev, apiCount ?? 0, sbCount ?? 0, 1));
   }, []);
+
+  const fetchPublicBootstrap = useCallback(
+    async (uidOverride?: string | null) => {
+      try {
+        setPublicError(null);
+        const signedIn = await hasActiveAuthSession();
+        let nextData: PublicBootstrapData = FALLBACK_PUBLIC_DATA;
+
+        try {
+          const res = signedIn
+            ? await authFetch('./api/public/bootstrap').catch(() =>
+                fetch('./api/public/bootstrap'),
+              )
+            : await fetch('./api/public/bootstrap');
+          const contentType = res.headers.get('content-type') || '';
+          if (res.ok && contentType.includes('application/json')) {
+            nextData = (await res.json()) as PublicBootstrapData;
+          }
+        } catch {
+          nextData = FALLBACK_PUBLIC_DATA;
+        }
+
+        const currentUid = uidOverride ?? authUser?.id ?? null;
+        const sbMaps = await fetchAllSupabaseEngagementMaps(currentUid);
+
+        if (sbMaps.hasData) {
+          nextData = {
+            ...nextData,
+            projects: nextData.projects.map((p) => ({
+              ...p,
+              engagement: mergeEngagement(p.engagement, sbMaps.byKey[`project:${p.id}`]),
+            })),
+            news: nextData.news.map((n) => ({
+              ...n,
+              engagement: mergeEngagement(n.engagement, sbMaps.byKey[`news:${n.id}`]),
+            })),
+            events: nextData.events.map((ev) => ({
+              ...ev,
+              engagement: mergeEngagement(ev.engagement, sbMaps.byKey[`event:${ev.id}`]),
+            })),
+          };
+        }
+
+        setPublicData(nextData);
+        await refreshActiveMembersCount(nextData.activeMembersCount);
+      } catch {
+        setPublicData(FALLBACK_PUBLIC_DATA);
+      } finally {
+        setLoadingPublic(false);
+      }
+    },
+    [authUser?.id, refreshActiveMembersCount],
+  );
 
   const refreshNotifications = useCallback(async () => {
     const signedIn = await hasActiveAuthSession();
@@ -68,14 +183,14 @@ export default function App() {
       return;
     }
     try {
-      const res = await authFetch('/api/notifications/me');
-      if (res.ok) {
+      const res = await authFetch('./api/notifications/me');
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
         const data = (await res.json()) as {
           notifications: NotificationItem[];
           unreadCount: number;
         };
         const items = data.notifications ?? [];
-        // Emit native browser notification only for brand-new unread event alerts after initial load
         if (
           seenNotifIdsRef.current.size > 0 &&
           typeof window !== 'undefined' &&
@@ -99,45 +214,186 @@ export default function App() {
         setUnreadCount(data.unreadCount ?? 0);
       }
     } catch {
-      // Ignore transient notification fetch failure
+      // Static environment without /api/notifications/me
     }
   }, []);
 
   const refreshInFlightRef = useRef<Promise<void> | null>(null);
 
+  const syncAuthenticatedSession = useCallback(
+    async (explicitSupabaseSession?: SupabaseSession | null) => {
+      if (refreshInFlightRef.current) {
+        return refreshInFlightRef.current;
+      }
+
+      const task = (async () => {
+        const sbUser = explicitSupabaseSession?.user ?? (await getCurrentAuthUser());
+        if (!sbUser) {
+          setAuthUser(null);
+          setSession(null);
+          setOnboardingOpen(false);
+          setNotifications([]);
+          setUnreadCount(0);
+          welcomedUserRef.current = null;
+          return;
+        }
+
+        setAuthUser(sbUser);
+
+        try {
+          // 1. Sync directly with Supabase profiles table (works in static GitHub Pages & fullstack)
+          const sbOutcome = await syncSupabaseProfile(sbUser);
+
+          // 2. Enrich with Express /api/me if running fullstack server
+          let backendSession: SessionData | null = null;
+          try {
+            const res = await authFetch('./api/me');
+            const ct = res.headers.get('content-type') || '';
+            if (res.ok && ct.includes('application/json')) {
+              backendSession = (await res.json()) as SessionData;
+            }
+          } catch {
+            // Static deployment on GitHub Pages omits /api/me
+          }
+
+          const resolvedProfileCompleted = Boolean(
+            sbOutcome.profile.profile_completed || backendSession?.user.profileCompleted,
+          );
+          const resolvedDisplayName =
+            (sbOutcome.profile.profile_completed
+              ? sbOutcome.profile.display_name
+              : backendSession?.user.displayName) || sbOutcome.profile.display_name;
+          const resolvedAvatar =
+            sbOutcome.profile.avatar_url || backendSession?.user.avatarUrl || '';
+          const resolvedRole = (backendSession?.user.role ||
+            sbOutcome.profile.role ||
+            'visitante') as AppRole;
+
+          const mergedSession: SessionData = backendSession
+            ? {
+                ...backendSession,
+                user: {
+                  ...backendSession.user,
+                  uid: sbUser.id,
+                  displayName: resolvedDisplayName,
+                  avatarUrl: resolvedAvatar || backendSession.user.avatarUrl,
+                  role: resolvedRole,
+                  profileCompleted: resolvedProfileCompleted,
+                },
+                needsDisplayNameSetup: !resolvedProfileCompleted,
+                isReturningUser: resolvedProfileCompleted,
+              }
+            : {
+                user: {
+                  id: 0,
+                  uid: sbUser.id,
+                  email: sbOutcome.profile.email || sbUser.email || '',
+                  displayName: resolvedDisplayName,
+                  avatarUrl: resolvedAvatar || null,
+                  phone: null,
+                  province: null,
+                  district: null,
+                  bio: null,
+                  role: resolvedRole,
+                  photoConsent: false,
+                  isMinor: false,
+                  guardianConsent: false,
+                  profileCompleted: resolvedProfileCompleted,
+                  notificationPrefs: {
+                    emailAlerts: sbOutcome.profile.email_notifications ?? true,
+                    eventAlerts: true,
+                    activityAlerts: true,
+                  },
+                  createdAt: sbOutcome.profile.created_at || new Date().toISOString(),
+                },
+                membership: null,
+                card: null,
+                partner: null,
+                unreadNotifications: 0,
+                needsDisplayNameSetup: !resolvedProfileCompleted,
+                isReturningUser: resolvedProfileCompleted,
+              };
+
+          setSession(mergedSession);
+          setAuthOpen(false);
+
+          if (!resolvedProfileCompleted) {
+            setOnboardingOpen(true);
+          } else {
+            setOnboardingOpen(false);
+            if (welcomedUserRef.current !== sbUser.id) {
+              welcomedUserRef.current = sbUser.id;
+              showWelcomeToast(
+                `Bem-vindo(a) de volta, ${resolvedDisplayName}!`,
+                'A sua conta Google está sincronizada em tempo real na plataforma ORERA.',
+                resolvedAvatar,
+              );
+            }
+          }
+
+          await Promise.all([
+            refreshNotifications(),
+            fetchPublicBootstrap(sbUser.id),
+            refreshActiveMembersCount(),
+          ]);
+        } catch (err) {
+          console.error('Session refresh failed:', err);
+        }
+      })().finally(() => {
+        refreshInFlightRef.current = null;
+      });
+
+      refreshInFlightRef.current = task;
+      return task;
+    },
+    [fetchPublicBootstrap, refreshActiveMembersCount, refreshNotifications, showWelcomeToast],
+  );
+
   const refreshSession = useCallback(async () => {
-    if (refreshInFlightRef.current) {
-      return refreshInFlightRef.current;
+    await syncAuthenticatedSession();
+  }, [syncAuthenticatedSession]);
+
+  const handleCompleteOnboarding = async (chosenName: string) => {
+    if (!authUser) return;
+    const saved = await saveSupabaseDisplayName(authUser, chosenName);
+
+    try {
+      await authFetch('./api/me/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({ displayName: saved.display_name }),
+      });
+    } catch {
+      // Static mode skips Express PATCH
     }
 
-    const task = (async () => {
-      const signedIn = await hasActiveAuthSession();
-      if (!signedIn) {
-        setSession(null);
-        setNotifications([]);
-        setUnreadCount(0);
-        return;
-      }
-      try {
-        const res = await authFetch('/api/me');
-        if (res.ok) {
-          const data = (await res.json()) as SessionData;
-          setSession(data);
-          await Promise.all([refreshNotifications(), fetchPublicBootstrap()]);
-        }
-      } catch (err) {
-        console.error('Session refresh failed:', err);
-      }
-    })().finally(() => {
-      refreshInFlightRef.current = null;
-    });
+    setSession((prev) =>
+      prev
+        ? {
+            ...prev,
+            user: {
+              ...prev.user,
+              displayName: saved.display_name,
+              avatarUrl: saved.avatar_url || prev.user.avatarUrl,
+              profileCompleted: true,
+            },
+            needsDisplayNameSetup: false,
+            isReturningUser: false,
+          }
+        : prev,
+    );
 
-    refreshInFlightRef.current = task;
-    return task;
-  }, [fetchPublicBootstrap, refreshNotifications]);
+    welcomedUserRef.current = authUser.id;
+    setOnboardingOpen(false);
+    showWelcomeToast(
+      `Bem-vinda(o) à ORERA, ${saved.display_name}!`,
+      'O seu perfil foi criado e sincronizado. Já pode dar estrelas e comentar publicações.',
+      saved.avatar_url,
+    );
+    await refreshActiveMembersCount();
+  };
 
   useEffect(() => {
-    fetchPublicBootstrap();
+    void fetchPublicBootstrap();
   }, [fetchPublicBootstrap]);
 
   useEffect(() => {
@@ -145,6 +401,16 @@ export default function App() {
       const hash = window.location.hash;
       if (hash.startsWith('#verificar/')) {
         setVerifyToken(hash.replace('#verificar/', '').trim());
+        return;
+      }
+      const contentMatch = hash.match(/^#conteudo\/(project|news|event)\/(\d+)$/);
+      if (contentMatch) {
+        const entityType = contentMatch[1] as PublicationEntityType;
+        const entityId = Number(contentMatch[2]);
+        if (Number.isFinite(entityId)) {
+          setActiveArea('public');
+          setDeepLinkTarget({ entityType, entityId });
+        }
       }
     };
     checkHash();
@@ -153,18 +419,35 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const unsub = subscribeAuthChanges(async (signedIn) => {
+    const unsub = subscribeAuthChanges(async (signedIn, authSess) => {
       if (signedIn) {
-        await refreshSession();
+        await syncAuthenticatedSession(authSess);
       } else {
+        setAuthUser(null);
         setSession(null);
+        setOnboardingOpen(false);
         setNotifications([]);
         setUnreadCount(0);
+        welcomedUserRef.current = null;
         setActiveArea('public');
       }
     });
     return () => unsub();
-  }, [refreshSession]);
+  }, [syncAuthenticatedSession]);
+
+  // Real-time subscriptions for Active Members Count & Publication Engagement
+  useEffect(() => {
+    const unsubMembers = subscribeActiveMembersRealtime(() => {
+      void refreshActiveMembersCount();
+    });
+    const unsubEngagement = subscribeGlobalEngagementRealtime(() => {
+      void fetchPublicBootstrap();
+    });
+    return () => {
+      unsubMembers();
+      unsubEngagement();
+    };
+  }, [fetchPublicBootstrap, refreshActiveMembersCount]);
 
   // If opened in a top-level tab with ?auth=google, launch direct redirect login automatically
   useEffect(() => {
@@ -194,12 +477,12 @@ export default function App() {
   }, [session, refreshNotifications]);
 
   const handleMarkNotificationRead = async (id: number) => {
-    await authFetch(`/api/notifications/${id}/read`, { method: 'PATCH' });
+    await authFetch(`./api/notifications/${id}/read`, { method: 'PATCH' });
     await refreshNotifications();
   };
 
   const handleMarkAllNotificationsRead = async () => {
-    await authFetch('/api/notifications/read-all', { method: 'PATCH' });
+    await authFetch('./api/notifications/read-all', { method: 'PATCH' });
     await refreshNotifications();
   };
 
@@ -236,6 +519,7 @@ export default function App() {
         activeArea={activeArea}
         activePublicPage={activePublicPage}
         session={session}
+        activeMembersCount={activeMembersCount}
         notifications={notifications}
         unreadCount={unreadCount}
         onNavigatePublic={setActivePublicPage}
@@ -247,6 +531,51 @@ export default function App() {
         onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
       />
 
+      {/* Smart Personalized Welcome Toast */}
+      {welcomeBanner && (
+        <div
+          className="fixed bottom-5 right-5 z-50 max-w-sm rounded-2xl border border-purple-200 bg-white p-4 shadow-2xl ring-1 ring-[#5B21B6]/15"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="flex items-start gap-3">
+            <div className="h-10 w-10 overflow-hidden rounded-full border border-purple-200 bg-purple-100 flex items-center justify-center shrink-0">
+              {welcomeBanner.avatarUrl ? (
+                <img
+                  src={welcomeBanner.avatarUrl}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <User className="h-5 w-5 text-[#5B21B6]" aria-hidden="true" />
+              )}
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#4C1D95]">
+                <Sparkles className="h-3.5 w-3.5 text-amber-500 shrink-0" aria-hidden="true" />
+                <span className="truncate">{welcomeBanner.title}</span>
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-stone-600">
+                {welcomeBanner.subtitle}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setWelcomeBanner(null)}
+              className="rounded-full p-1 text-stone-400 hover:bg-purple-50 hover:text-stone-700"
+              aria-label="Fechar mensagem de boas-vindas"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="mt-2 flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 pl-[52px]">
+            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Sessão activa e vinculada à sua conta</span>
+          </div>
+        </div>
+      )}
+
       <div className="flex-1">
         {publicError && activeArea === 'public' && (
           <div className="pt-24 px-4 max-w-3xl mx-auto">
@@ -254,7 +583,7 @@ export default function App() {
               <span>{publicError}</span>
               <button
                 type="button"
-                onClick={fetchPublicBootstrap}
+                onClick={() => fetchPublicBootstrap()}
                 className="rounded-full bg-red-700 px-3 py-1.5 text-xs font-semibold text-white"
               >
                 Tentar novamente
@@ -279,10 +608,12 @@ export default function App() {
                 data={publicData}
                 activePage={activePublicPage}
                 session={session}
+                deepLinkTarget={deepLinkTarget}
+                onClearDeepLink={() => setDeepLinkTarget(null)}
                 onNavigate={setActivePublicPage}
                 onOpenSOS={() => setSosOpen(true)}
                 onOpenAuth={() => setAuthOpen(true)}
-                onRefreshPublic={fetchPublicBootstrap}
+                onRefreshPublic={() => fetchPublicBootstrap()}
               />
             )}
           </>
@@ -312,7 +643,7 @@ export default function App() {
             session={session}
             publicData={publicData}
             onSelectArea={setActiveArea}
-            onRefreshPublic={fetchPublicBootstrap}
+            onRefreshPublic={() => fetchPublicBootstrap()}
           />
         )}
       </div>
@@ -333,6 +664,14 @@ export default function App() {
         session={session}
         onClose={() => setAuthOpen(false)}
         onSessionRefresh={refreshSession}
+      />
+
+      <ProfileOnboardingModal
+        isOpen={onboardingOpen && Boolean(session && authUser)}
+        initialName={session?.user.displayName ?? ''}
+        email={session?.user.email ?? authUser?.email ?? ''}
+        avatarUrl={session?.user.avatarUrl ?? ''}
+        onSaveDisplayName={handleCompleteOnboarding}
       />
 
       {searchOpen && (

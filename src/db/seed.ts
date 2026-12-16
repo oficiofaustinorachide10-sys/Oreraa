@@ -1,5 +1,5 @@
 import { count } from 'drizzle-orm';
-import { db } from './index.ts';
+import { createPool, db, ensureDatabaseReady } from './index.ts';
 import {
   activities,
   announcements,
@@ -14,8 +14,33 @@ import {
 
 let seedPromise: Promise<void> | null = null;
 
+async function ensureRuntimeSchema(): Promise<void> {
+  try {
+    const pool = createPool();
+    await pool.query(`
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_completed boolean NOT NULL DEFAULT false;
+      CREATE TABLE IF NOT EXISTS publication_views (
+        id serial PRIMARY KEY,
+        entity_type varchar(24) NOT NULL,
+        entity_id integer NOT NULL,
+        views_count integer NOT NULL DEFAULT 0,
+        updated_at timestamp NOT NULL DEFAULT now()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS publication_views_unique_idx
+        ON publication_views (entity_type, entity_id);
+    `);
+  } catch (err) {
+    console.warn('Runtime schema sync skipped:', err);
+  }
+}
+
 async function runSeed(): Promise<void> {
   try {
+    const pgReady = await ensureDatabaseReady();
+    if (pgReady) {
+      await ensureRuntimeSchema();
+    }
+
     const [{ value: settingsCount }] = await db
       .select({ value: count() })
       .from(organizationSettings);

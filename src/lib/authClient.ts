@@ -1,7 +1,10 @@
+import type { Session, User as SupabaseUser } from '@supabase/supabase-js';
 import {
   ensureSupabaseClient,
   getSupabaseAccessToken,
   getSupabaseClient,
+  getSupabaseSession,
+  getSupabaseUser,
   isInIframe,
   isSupabaseConfigured,
   signInWithGoogleSupabase,
@@ -117,6 +120,10 @@ export async function logOut(): Promise<void> {
   await signOutSupabase();
 }
 
+export async function getCurrentAuthUser(): Promise<SupabaseUser | null> {
+  return getSupabaseUser();
+}
+
 export async function getCurrentAccessToken(): Promise<string | null> {
   return getSupabaseAccessToken();
 }
@@ -139,24 +146,30 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
   return fetch(input, { ...init, headers });
 }
 
-export function subscribeAuthChanges(callback: (signedIn: boolean) => void): () => void {
+export function subscribeAuthChanges(
+  callback: (signedIn: boolean, authSession?: Session | null) => void,
+): () => void {
   let active = true;
   let unsubscribeSupabase: (() => void) | null = null;
 
-  const emit = async () => {
-    const ok = await hasActiveAuthSession();
-    if (active) callback(ok);
+  const emitSession = (sess: Session | null) => {
+    if (active) {
+      callback(Boolean(sess?.access_token), sess);
+    }
   };
 
-  void ensureSupabaseClient().then((sb) => {
+  void ensureSupabaseClient().then(async (sb) => {
     if (!active) return;
     if (sb) {
-      const { data } = sb.auth.onAuthStateChange(() => {
-        void emit();
+      const { data } = sb.auth.onAuthStateChange((_event, nextSession) => {
+        emitSession(nextSession);
       });
       unsubscribeSupabase = () => data.subscription.unsubscribe();
+      const current = await getSupabaseSession();
+      emitSession(current);
+    } else {
+      emitSession(null);
     }
-    void emit();
   });
 
   return () => {

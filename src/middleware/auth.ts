@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { eq } from 'drizzle-orm';
-import { db } from '../db/index.ts';
+import { db, ensureDatabaseReady } from '../db/index.ts';
 import { users } from '../db/schema.ts';
 import supabaseConfig from '../../supabase-config.json';
 
@@ -34,6 +34,7 @@ export interface DbUser {
   photoConsent: boolean;
   isMinor: boolean;
   guardianConsent: boolean;
+  profileCompleted: boolean;
   notificationPrefs: {
     emailAlerts: boolean;
     eventAlerts: boolean;
@@ -170,6 +171,7 @@ async function verifyBearerToken(token: string): Promise<VerifiedIdentity | null
 }
 
 export async function syncAuthenticatedUser(identity: VerifiedIdentity): Promise<DbUser> {
+  await ensureDatabaseReady();
   const email = identity.email;
   const isOwnerAdmin = email === INITIAL_ADMIN_EMAIL.toLowerCase();
 

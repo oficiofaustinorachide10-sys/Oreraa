@@ -1,0 +1,761 @@
+import type { User as SupabaseUser } from '@supabase/supabase-js';
+import { ensureSupabaseClient, getSupabaseClient } from './supabase';
+import type {
+  PublicationComment,
+  PublicationEntityType,
+  PublicationSummary,
+} from '../types/orera';
+
+export interface SupabaseProfileRecord {
+  id: string;
+  email: string;
+  display_name: string;
+  avatar_url: string;
+  role: string;
+  profile_completed: boolean;
+  email_notifications: boolean;
+  created_at?: string;
+}
+
+export interface SyncedProfileOutcome {
+  profile: SupabaseProfileRecord;
+  needsDisplayNameSetup: boolean;
+  isReturningUser: boolean;
+}
+
+const LOCAL_PROFILE_PREFIX = 'orera_sb_profile_v1:';
+const LOCAL_ENGAGEMENT_PREFIX = 'orera_local_eng_v1:';
+
+function getMetadataString(meta: Record<string, unknown> | undefined, key: string): string {
+  if (!meta) return '';
+  const val = meta[key];
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+function defaultDisplayNameFromUser(user: SupabaseUser): string {
+  const meta = user.user_metadata as Record<string, unknown> | undefined;
+  return (
+    getMetadataString(meta, 'full_name') ||
+    getMetadataString(meta, 'name') ||
+    (user.email ? user.email.split('@')[0] : '') ||
+    'Membro ORERA'
+  );
+}
+
+function defaultAvatarFromUser(user: SupabaseUser): string {
+  const meta = user.user_metadata as Record<string, unknown> | undefined;
+  return getMetadataString(meta, 'avatar_url') || getMetadataString(meta, 'picture') || '';
+}
+
+function readLocalProfile(userId: string): SupabaseProfileRecord | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(`${LOCAL_PROFILE_PREFIX}${userId}`);
+    if (!raw) return null;
+    return JSON.parse(raw) as SupabaseProfileRecord;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalProfile(record: SupabaseProfileRecord): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(`${LOCAL_PROFILE_PREFIX}${record.id}`, JSON.stringify(record));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function syncSupabaseProfile(
+  authUser: SupabaseUser,
+): Promise<SyncedProfileOutcome> {
+  const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
+  const fallbackName = defaultDisplayNameFromUser(authUser);
+  const fallbackAvatar = defaultAvatarFromUser(authUser);
+  const email = authUser.email || '';
+
+  const localCached = readLocalProfile(authUser.id);
+
+  if (sb) {
+    try {
+      const { data: existing, error } = await sb
+        .from('profiles')
+        .select(
+          'id, email, display_name, avatar_url, role, profile_completed, email_notifications, created_at',
+        )
+        .eq('id', authUser.id)
+        .maybeSingle();
+
+      if (!error && existing) {
+        const record = existing as SupabaseProfileRecord;
+        // Keep Google avatar synced if profile has none yet
+        if (!record.avatar_url && fallbackAvatar) {
+          await sb
+            .from('profiles')
+            .update({ avatar_url: fallbackAvatar, updated_at: new Date().toISOString() })
+            .eq('id', authUser.id);
+          record.avatar_url = fallbackAvatar;
+        }
+        writeLocalProfile(record);
+        return {
+          profile: record,
+          needsDisplayNameSetup: !record.profile_completed,
+          isReturningUser: Boolean(record.profile_completed),
+        };
+      }
+
+      if (!error && !existing) {
+        const newProfile: SupabaseProfileRecord = {
+          id: authUser.id,
+          email,
+          display_name: localCached?.display_name || fallbackName,
+          avatar_url: fallbackAvatar,
+          role: 'visitante',
+          profile_completed: Boolean(localCached?.profile_completed),
+          email_notifications: true,
+        };
+        const { data: inserted, error: insertError } = await sb
+          .from('profiles')
+          .upsert(
+            {
+              id: newProfile.id,
+              email: newProfile.email,
+              display_name: newProfile.display_name,
+              avatar_url: newProfile.avatar_url,
+              role: newProfile.role,
+              profile_completed: newProfile.profile_completed,
+              email_notifications: newProfile.email_notifications,
+            },
+            { onConflict: 'id' },
+          )
+          .select(
+            'id, email, display_name, avatar_url, role, profile_completed, email_notifications, created_at',
+          )
+          .single();
+
+        if (!insertError && inserted) {
+          const saved = inserted as SupabaseProfileRecord;
+          writeLocalProfile(saved);
+          return {
+            profile: saved,
+            needsDisplayNameSetup: !saved.profile_completed,
+            isReturningUser: Boolean(saved.profile_completed),
+          };
+        }
+      }
+    } catch {
+      // Fall back to local cache if profiles table hasn't been created yet
+    }
+  }
+
+  if (localCached) {
+    return {
+      profile: localCached,
+      needsDisplayNameSetup: !localCached.profile_completed,
+      isReturningUser: Boolean(localCached.profile_completed),
+    };
+  }
+
+  const starter: SupabaseProfileRecord = {
+    id: authUser.id,
+    email,
+    display_name: fallbackName,
+    avatar_url: fallbackAvatar,
+    role: 'visitante',
+    profile_completed: false,
+    email_notifications: true,
+  };
+  writeLocalProfile(starter);
+  return {
+    profile: starter,
+    needsDisplayNameSetup: true,
+    isReturningUser: false,
+  };
+}
+
+export async function saveSupabaseDisplayName(
+  authUser: SupabaseUser,
+  displayName: string,
+): Promise<SupabaseProfileRecord> {
+  const cleanName = displayName.trim();
+  const avatarUrl = defaultAvatarFromUser(authUser);
+  const email = authUser.email || '';
+  const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
+
+  const existingLocal = readLocalProfile(authUser.id);
+  const nextRecord: SupabaseProfileRecord = {
+    id: authUser.id,
+    email,
+    display_name: cleanName,
+    avatar_url: existingLocal?.avatar_url || avatarUrl,
+    role: existingLocal?.role || 'visitante',
+    profile_completed: true,
+    email_notifications: existingLocal?.email_notifications ?? true,
+  };
+
+  if (sb) {
+    try {
+      const { data, error } = await sb
+        .from('profiles')
+        .upsert(
+          {
+            id: authUser.id,
+            email,
+            display_name: cleanName,
+            avatar_url: nextRecord.avatar_url,
+            profile_completed: true,
+            email_notifications: true,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'id' },
+        )
+        .select(
+          'id, email, display_name, avatar_url, role, profile_completed, email_notifications, created_at',
+        )
+        .single();
+
+      if (!error && data) {
+        const saved = data as SupabaseProfileRecord;
+        writeLocalProfile(saved);
+        return saved;
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+
+  writeLocalProfile(nextRecord);
+  return nextRecord;
+}
+
+export async function fetchSupabaseActiveMembersCount(): Promise<number | null> {
+  const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
+  if (!sb) return null;
+  try {
+    const { count, error } = await sb
+      .from('profiles')
+      .select('id', { count: 'exact', head: true });
+    if (error || typeof count !== 'number') return null;
+    return count;
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeActiveMembersRealtime(onUpdate: () => void): () => void {
+  let active = true;
+  let cleanup: (() => void) | null = null;
+
+  void ensureSupabaseClient().then((sb) => {
+    if (!active || !sb) return;
+    const channel = sb
+      .channel('orera-active-members-count')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'profiles' },
+        () => {
+          onUpdate();
+        },
+      )
+      .subscribe();
+    cleanup = () => {
+      void sb.removeChannel(channel);
+    };
+  });
+
+  return () => {
+    active = false;
+    if (cleanup) cleanup();
+  };
+}
+
+// =========================================================================
+// Engagement Helpers (Star Likes, Comments, Views) with Realtime Support
+// =========================================================================
+
+interface LocalEngBucket {
+  likesUserIds: string[];
+  viewsCount: number;
+  comments: PublicationComment[];
+}
+
+function getLocalEngKey(entityType: PublicationEntityType, entityId: number) {
+  return `${LOCAL_ENGAGEMENT_PREFIX}${entityType}:${entityId}`;
+}
+
+function readLocalEng(entityType: PublicationEntityType, entityId: number): LocalEngBucket {
+  if (typeof window === 'undefined') {
+    return { likesUserIds: [], viewsCount: 0, comments: [] };
+  }
+  try {
+    const raw = window.localStorage.getItem(getLocalEngKey(entityType, entityId));
+    if (!raw) return { likesUserIds: [], viewsCount: 0, comments: [] };
+    return JSON.parse(raw) as LocalEngBucket;
+  } catch {
+    return { likesUserIds: [], viewsCount: 0, comments: [] };
+  }
+}
+
+function writeLocalEng(
+  entityType: PublicationEntityType,
+  entityId: number,
+  bucket: LocalEngBucket,
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(getLocalEngKey(entityType, entityId), JSON.stringify(bucket));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function fetchSupabasePublicationFeedback(
+  entityType: PublicationEntityType,
+  entityId: number,
+  currentUserId?: string | number | null,
+): Promise<{
+  summary: PublicationSummary | null;
+  comments: PublicationComment[] | null;
+  fromSupabase: boolean;
+}> {
+  const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
+  if (!sb) {
+    return { summary: null, comments: null, fromSupabase: false };
+  }
+
+  try {
+    const [likesRes, commentsRes, viewsRes] = await Promise.all([
+      sb
+        .from('publication_likes')
+        .select('user_id')
+        .eq('entity_type', entityType)
+        .eq('entity_id', entityId),
+      sb
+        .from('publication_comments')
+        .select('id, entity_type, entity_id, user_id, author_name, author_avatar, content, created_at')
+        .eq('entity_type', entityType)
+        .eq('entity_id', entityId)
+        .order('created_at', { ascending: false })
+        .limit(60),
+      sb
+        .from('publication_views')
+        .select('views_count')
+        .eq('entity_type', entityType)
+        .eq('entity_id', entityId)
+        .maybeSingle(),
+    ]);
+
+    if (likesRes.error || commentsRes.error) {
+      return { summary: null, comments: null, fromSupabase: false };
+    }
+
+    const likesRows = (likesRes.data ?? []) as Array<{ user_id: string }>;
+    const likesCount = likesRows.length;
+    const userLiked = currentUserId
+      ? likesRows.some((l) => String(l.user_id) === String(currentUserId))
+      : false;
+    const viewsCount = Number(
+      (viewsRes.data as { views_count?: number } | null)?.views_count ?? 0,
+    );
+
+    const comments: PublicationComment[] = (commentsRes.data ?? []).map((row) => ({
+      id: Number(row.id),
+      entityType: row.entity_type as PublicationEntityType,
+      entityId: Number(row.entity_id),
+      userId: String(row.user_id),
+      authorName: String(row.author_name || 'Membro ORERA'),
+      authorAvatar: String(row.author_avatar || ''),
+      content: String(row.content),
+      createdAt: String(row.created_at),
+    }));
+
+    return {
+      fromSupabase: true,
+      summary: {
+        likesCount,
+        userLiked,
+        viewsCount,
+        commentsCount: comments.length,
+        averageStars: userLiked || likesCount > 0 ? 5 : 0,
+        ratingsCount: likesCount,
+        totalStars: likesCount,
+        userRating: userLiked ? 5 : null,
+      },
+      comments,
+    };
+  } catch {
+    return { summary: null, comments: null, fromSupabase: false };
+  }
+}
+
+export async function toggleSupabaseStarLike(
+  entityType: PublicationEntityType,
+  entityId: number,
+  userId: string,
+): Promise<{ ok: boolean; liked: boolean } | null> {
+  const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
+  if (!sb) return null;
+
+  try {
+    const { data: existing, error: selErr } = await sb
+      .from('publication_likes')
+      .select('id')
+      .eq('entity_type', entityType)
+      .eq('entity_id', entityId)
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (selErr) return null;
+
+    if (existing) {
+      const { error: delErr } = await sb
+        .from('publication_likes')
+        .delete()
+        .eq('entity_type', entityType)
+        .eq('entity_id', entityId)
+        .eq('user_id', userId);
+      if (delErr) return null;
+      return { ok: true, liked: false };
+    }
+
+    const { error: insErr } = await sb.from('publication_likes').insert({
+      entity_type: entityType,
+      entity_id: entityId,
+      user_id: userId,
+    });
+    if (insErr) return null;
+    return { ok: true, liked: true };
+  } catch {
+    return null;
+  }
+}
+
+export async function postSupabaseComment(
+  entityType: PublicationEntityType,
+  entityId: number,
+  author: { userId: string; displayName: string; avatarUrl: string },
+  content: string,
+): Promise<PublicationComment | null> {
+  const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
+  if (!sb) return null;
+
+  try {
+    const { data, error } = await sb
+      .from('publication_comments')
+      .insert({
+        entity_type: entityType,
+        entity_id: entityId,
+        user_id: author.userId,
+        author_name: author.displayName,
+        author_avatar: author.avatarUrl || '',
+        content: content.trim(),
+      })
+      .select('id, entity_type, entity_id, user_id, author_name, author_avatar, content, created_at')
+      .single();
+
+    if (error || !data) return null;
+    return {
+      id: Number(data.id),
+      entityType: data.entity_type as PublicationEntityType,
+      entityId: Number(data.entity_id),
+      userId: String(data.user_id),
+      authorName: String(data.author_name),
+      authorAvatar: String(data.author_avatar || ''),
+      content: String(data.content),
+      createdAt: String(data.created_at),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteSupabaseComment(commentId: number): Promise<boolean> {
+  const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
+  if (!sb) return false;
+  try {
+    const { error } = await sb.from('publication_comments').delete().eq('id', commentId);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export async function incrementSupabaseView(
+  entityType: PublicationEntityType,
+  entityId: number,
+): Promise<number | null> {
+  const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
+  if (!sb) return null;
+  try {
+    const { data, error } = await sb.rpc('increment_publication_view', {
+      p_entity_type: entityType,
+      p_entity_id: entityId,
+    });
+    if (error || typeof data !== 'number') return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchAllSupabaseEngagementMaps(currentUserId?: string | null): Promise<{
+  byKey: Record<string, PublicationSummary>;
+  hasData: boolean;
+}> {
+  const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
+  if (!sb) return { byKey: {}, hasData: false };
+
+  try {
+    const [likesRes, commentsRes, viewsRes] = await Promise.all([
+      sb.from('publication_likes').select('entity_type, entity_id, user_id'),
+      sb.from('publication_comments').select('entity_type, entity_id'),
+      sb.from('publication_views').select('entity_type, entity_id, views_count'),
+    ]);
+
+    if (likesRes.error || commentsRes.error || viewsRes.error) {
+      return { byKey: {}, hasData: false };
+    }
+
+    const byKey: Record<string, PublicationSummary> = {};
+    const ensure = (type: string, id: number): PublicationSummary => {
+      const key = `${type}:${id}`;
+      if (!byKey[key]) {
+        byKey[key] = {
+          likesCount: 0,
+          userLiked: false,
+          viewsCount: 0,
+          commentsCount: 0,
+          averageStars: 0,
+          ratingsCount: 0,
+          totalStars: 0,
+          userRating: null,
+        };
+      }
+      return byKey[key];
+    };
+
+    for (const row of likesRes.data ?? []) {
+      const s = ensure(String(row.entity_type), Number(row.entity_id));
+      s.likesCount += 1;
+      s.ratingsCount += 1;
+      s.totalStars += 1;
+      s.averageStars = 5;
+      if (currentUserId && String(row.user_id) === String(currentUserId)) {
+        s.userLiked = true;
+        s.userRating = 5;
+      }
+    }
+
+    for (const row of commentsRes.data ?? []) {
+      const s = ensure(String(row.entity_type), Number(row.entity_id));
+      s.commentsCount += 1;
+    }
+
+    for (const row of viewsRes.data ?? []) {
+      const s = ensure(String(row.entity_type), Number(row.entity_id));
+      s.viewsCount = Number(row.views_count ?? 0);
+    }
+
+    return { byKey, hasData: true };
+  } catch {
+    return { byKey: {}, hasData: false };
+  }
+}
+
+export function subscribePublicationRealtime(
+  entityType: PublicationEntityType,
+  entityId: number,
+  onUpdate: () => void,
+): () => void {
+  let active = true;
+  let cleanup: (() => void) | null = null;
+
+  void ensureSupabaseClient().then((sb) => {
+    if (!active || !sb) return;
+    const channel = sb
+      .channel(`orera-pub-${entityType}-${entityId}-${Math.random().toString(36).slice(2, 7)}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'publication_likes',
+          filter: `entity_id=eq.${entityId}`,
+        },
+        () => onUpdate(),
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'publication_comments',
+          filter: `entity_id=eq.${entityId}`,
+        },
+        () => onUpdate(),
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'publication_views',
+          filter: `entity_id=eq.${entityId}`,
+        },
+        () => onUpdate(),
+      )
+      .subscribe();
+
+    cleanup = () => {
+      void sb.removeChannel(channel);
+    };
+  });
+
+  return () => {
+    active = false;
+    if (cleanup) cleanup();
+  };
+}
+
+export function subscribeGlobalEngagementRealtime(onUpdate: () => void): () => void {
+  let active = true;
+  let cleanup: (() => void) | null = null;
+
+  void ensureSupabaseClient().then((sb) => {
+    if (!active || !sb) return;
+    const channel = sb
+      .channel('orera-global-engagement')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'publication_likes' },
+        () => onUpdate(),
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'publication_comments' },
+        () => onUpdate(),
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'publication_views' },
+        () => onUpdate(),
+      )
+      .subscribe();
+
+    cleanup = () => {
+      void sb.removeChannel(channel);
+    };
+  });
+
+  return () => {
+    active = false;
+    if (cleanup) cleanup();
+  };
+}
+
+// Local-mirror helpers for static environments before SQL tables exist
+export function getLocalFallbackEngagement(
+  entityType: PublicationEntityType,
+  entityId: number,
+  currentUserId?: string | number | null,
+): { summary: PublicationSummary; comments: PublicationComment[] } {
+  const bucket = readLocalEng(entityType, entityId);
+  const uid = currentUserId ? String(currentUserId) : '';
+  const userLiked = uid ? bucket.likesUserIds.includes(uid) : false;
+  return {
+    summary: {
+      likesCount: bucket.likesUserIds.length,
+      userLiked,
+      viewsCount: bucket.viewsCount,
+      commentsCount: bucket.comments.length,
+      averageStars: bucket.likesUserIds.length > 0 ? 5 : 0,
+      ratingsCount: bucket.likesUserIds.length,
+      totalStars: bucket.likesUserIds.length,
+      userRating: userLiked ? 5 : null,
+    },
+    comments: bucket.comments,
+  };
+}
+
+export function toggleLocalFallbackStarLike(
+  entityType: PublicationEntityType,
+  entityId: number,
+  userId: string,
+): { liked: boolean; summary: PublicationSummary } {
+  const bucket = readLocalEng(entityType, entityId);
+  const exists = bucket.likesUserIds.includes(userId);
+  bucket.likesUserIds = exists
+    ? bucket.likesUserIds.filter((id) => id !== userId)
+    : [...bucket.likesUserIds, userId];
+  writeLocalEng(entityType, entityId, bucket);
+  const liked = !exists;
+  return {
+    liked,
+    summary: {
+      likesCount: bucket.likesUserIds.length,
+      userLiked: liked,
+      viewsCount: bucket.viewsCount,
+      commentsCount: bucket.comments.length,
+      averageStars: bucket.likesUserIds.length > 0 ? 5 : 0,
+      ratingsCount: bucket.likesUserIds.length,
+      totalStars: bucket.likesUserIds.length,
+      userRating: liked ? 5 : null,
+    },
+  };
+}
+
+export function addLocalFallbackComment(
+  entityType: PublicationEntityType,
+  entityId: number,
+  author: { userId: string; displayName: string; avatarUrl: string },
+  content: string,
+): { comment: PublicationComment; summary: PublicationSummary } {
+  const bucket = readLocalEng(entityType, entityId);
+  const comment: PublicationComment = {
+    id: Date.now(),
+    entityType,
+    entityId,
+    userId: author.userId,
+    authorName: author.displayName,
+    authorAvatar: author.avatarUrl,
+    content: content.trim(),
+    createdAt: new Date().toISOString(),
+  };
+  bucket.comments = [comment, ...bucket.comments];
+  writeLocalEng(entityType, entityId, bucket);
+  const userLiked = bucket.likesUserIds.includes(author.userId);
+  return {
+    comment,
+    summary: {
+      likesCount: bucket.likesUserIds.length,
+      userLiked,
+      viewsCount: bucket.viewsCount,
+      commentsCount: bucket.comments.length,
+      averageStars: bucket.likesUserIds.length > 0 ? 5 : 0,
+      ratingsCount: bucket.likesUserIds.length,
+      totalStars: bucket.likesUserIds.length,
+      userRating: userLiked ? 5 : null,
+    },
+  };
+}
+
+export function deleteLocalFallbackComment(
+  entityType: PublicationEntityType,
+  entityId: number,
+  commentId: number,
+): void {
+  const bucket = readLocalEng(entityType, entityId);
+  bucket.comments = bucket.comments.filter((c) => c.id !== commentId);
+  writeLocalEng(entityType, entityId, bucket);
+}
+
+export function incrementLocalFallbackView(
+  entityType: PublicationEntityType,
+  entityId: number,
+): number {
+  const bucket = readLocalEng(entityType, entityId);
+  bucket.viewsCount += 1;
+  writeLocalEng(entityType, entityId, bucket);
+  return bucket.viewsCount;
+}
