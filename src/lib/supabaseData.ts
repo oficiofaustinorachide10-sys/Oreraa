@@ -1,16 +1,25 @@
 import type { User as SupabaseUser } from '@supabase/supabase-js';
 import { ensureSupabaseClient, getSupabaseClient } from './supabase';
 import type {
+  MemberCardInfo,
+  MembershipInfo,
   PublicationComment,
   PublicationEntityType,
   PublicationSummary,
 } from '../types/orera';
+
+export const ADMIN_OWNER_EMAIL = 'oficiorachide2003@gmail.com';
+
+export function isOwnerAdminEmail(email: string | null | undefined): boolean {
+  return (email || '').trim().toLowerCase() === ADMIN_OWNER_EMAIL;
+}
 
 export interface SupabaseProfileRecord {
   id: string;
   email: string;
   display_name: string;
   avatar_url: string;
+  phone?: string;
   role: string;
   profile_completed: boolean;
   email_notifications: boolean;
@@ -25,6 +34,8 @@ export interface SyncedProfileOutcome {
 
 const LOCAL_PROFILE_PREFIX = 'orera_sb_profile_v1:';
 const LOCAL_ENGAGEMENT_PREFIX = 'orera_local_eng_v1:';
+const LOCAL_MEMBERSHIP_PREFIX = 'orera_sb_membership_v1:';
+const LOCAL_CARD_PREFIX = 'orera_sb_card_v1:';
 
 function getMetadataString(meta: Record<string, unknown> | undefined, key: string): string {
   if (!meta) return '';
@@ -73,7 +84,8 @@ export async function syncSupabaseProfile(
   const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
   const fallbackName = defaultDisplayNameFromUser(authUser);
   const fallbackAvatar = defaultAvatarFromUser(authUser);
-  const email = authUser.email || '';
+  const email = (authUser.email || '').trim().toLowerCase();
+  const ownerAdmin = isOwnerAdminEmail(email);
 
   const localCached = readLocalProfile(authUser.id);
 
@@ -89,13 +101,18 @@ export async function syncSupabaseProfile(
 
       if (!error && existing) {
         const record = existing as SupabaseProfileRecord;
-        // Keep Google avatar synced if profile has none yet
+        const updates: Record<string, unknown> = {};
         if (!record.avatar_url && fallbackAvatar) {
-          await sb
-            .from('profiles')
-            .update({ avatar_url: fallbackAvatar, updated_at: new Date().toISOString() })
-            .eq('id', authUser.id);
+          updates.avatar_url = fallbackAvatar;
           record.avatar_url = fallbackAvatar;
+        }
+        if (ownerAdmin && record.role !== 'superadministrador') {
+          updates.role = 'superadministrador';
+          record.role = 'superadministrador';
+        }
+        if (Object.keys(updates).length > 0) {
+          updates.updated_at = new Date().toISOString();
+          await sb.from('profiles').update(updates).eq('id', authUser.id);
         }
         writeLocalProfile(record);
         return {
@@ -111,7 +128,7 @@ export async function syncSupabaseProfile(
           email,
           display_name: localCached?.display_name || fallbackName,
           avatar_url: fallbackAvatar,
-          role: 'visitante',
+          role: ownerAdmin ? 'superadministrador' : 'visitante',
           profile_completed: Boolean(localCached?.profile_completed),
           email_notifications: true,
         };
@@ -136,6 +153,7 @@ export async function syncSupabaseProfile(
 
         if (!insertError && inserted) {
           const saved = inserted as SupabaseProfileRecord;
+          if (ownerAdmin) saved.role = 'superadministrador';
           writeLocalProfile(saved);
           return {
             profile: saved,
@@ -150,6 +168,10 @@ export async function syncSupabaseProfile(
   }
 
   if (localCached) {
+    if (ownerAdmin && localCached.role !== 'superadministrador') {
+      localCached.role = 'superadministrador';
+      writeLocalProfile(localCached);
+    }
     return {
       profile: localCached,
       needsDisplayNameSetup: !localCached.profile_completed,
@@ -162,7 +184,7 @@ export async function syncSupabaseProfile(
     email,
     display_name: fallbackName,
     avatar_url: fallbackAvatar,
-    role: 'visitante',
+    role: ownerAdmin ? 'superadministrador' : 'visitante',
     profile_completed: false,
     email_notifications: true,
   };
@@ -180,16 +202,21 @@ export async function saveSupabaseDisplayName(
 ): Promise<SupabaseProfileRecord> {
   const cleanName = displayName.trim();
   const avatarUrl = defaultAvatarFromUser(authUser);
-  const email = authUser.email || '';
+  const email = (authUser.email || '').trim().toLowerCase();
+  const ownerAdmin = isOwnerAdminEmail(email);
   const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
 
   const existingLocal = readLocalProfile(authUser.id);
+  const resolvedRole = ownerAdmin
+    ? 'superadministrador'
+    : existingLocal?.role || 'visitante';
+
   const nextRecord: SupabaseProfileRecord = {
     id: authUser.id,
     email,
     display_name: cleanName,
     avatar_url: existingLocal?.avatar_url || avatarUrl,
-    role: existingLocal?.role || 'visitante',
+    role: resolvedRole,
     profile_completed: true,
     email_notifications: existingLocal?.email_notifications ?? true,
   };
@@ -204,6 +231,7 @@ export async function saveSupabaseDisplayName(
             email,
             display_name: cleanName,
             avatar_url: nextRecord.avatar_url,
+            role: resolvedRole,
             profile_completed: true,
             email_notifications: true,
             updated_at: new Date().toISOString(),
@@ -217,6 +245,7 @@ export async function saveSupabaseDisplayName(
 
       if (!error && data) {
         const saved = data as SupabaseProfileRecord;
+        if (ownerAdmin) saved.role = 'superadministrador';
         writeLocalProfile(saved);
         return saved;
       }
@@ -759,3 +788,196 @@ export function incrementLocalFallbackView(
   writeLocalEng(entityType, entityId, bucket);
   return bucket.viewsCount;
 }
+
+// =========================================================================
+// Member Cards & Memberships (Static / Supabase Fallback Support)
+// =========================================================================
+
+function generateFallbackCardNumber(userId: string): string {
+  const year = new Date().getFullYear();
+  let hash = 0;
+  for (let i = 0; i < userId.length; i++) {
+    hash = (hash * 31 + userId.charCodeAt(i)) % 900;
+  }
+  const seq = String(100 + hash).padStart(3, '0');
+  return `ORERA-${year}${seq}`;
+}
+
+export async function fetchSupabaseMemberBundle(userId: string): Promise<{
+  membership: MembershipInfo | null;
+  card: MemberCardInfo | null;
+}> {
+  const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
+  let membership: MembershipInfo | null = null;
+  let card: MemberCardInfo | null = null;
+
+  if (sb) {
+    try {
+      const [memRes, cardRes] = await Promise.all([
+        sb
+          .from('memberships')
+          .select('id, member_type, status, motivation, skills, joined_at')
+          .eq('user_id', userId)
+          .maybeSingle(),
+        sb
+          .from('member_cards')
+          .select('id, card_number, verification_token, status, issued_at, expires_at')
+          .eq('user_id', userId)
+          .maybeSingle(),
+      ]);
+
+      if (!memRes.error && memRes.data) {
+        membership = {
+          id: Number(memRes.data.id),
+          memberType: String(memRes.data.member_type || 'membro'),
+          status: String(memRes.data.status || 'pendente'),
+          motivation: memRes.data.motivation ? String(memRes.data.motivation) : null,
+          skills: memRes.data.skills ? String(memRes.data.skills) : null,
+          joinedAt: memRes.data.joined_at ? String(memRes.data.joined_at) : null,
+        };
+      }
+
+      if (!cardRes.error && cardRes.data) {
+        card = {
+          id: Number(cardRes.data.id),
+          cardNumber: String(cardRes.data.card_number),
+          verificationToken: String(cardRes.data.verification_token),
+          status: String(cardRes.data.status || 'ativo'),
+          issuedAt: String(cardRes.data.issued_at),
+          expiresAt: String(cardRes.data.expires_at),
+        };
+      }
+    } catch {
+      // Fallback to local cache below if tables aren't provisioned yet
+    }
+  }
+
+  if (!membership && typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(`${LOCAL_MEMBERSHIP_PREFIX}${userId}`);
+      if (raw) membership = JSON.parse(raw) as MembershipInfo;
+    } catch {
+      // ignore
+    }
+  }
+
+  if (!card && typeof window !== 'undefined') {
+    try {
+      const raw = window.localStorage.getItem(`${LOCAL_CARD_PREFIX}${userId}`);
+      if (raw) card = JSON.parse(raw) as MemberCardInfo;
+    } catch {
+      // ignore
+    }
+  }
+
+  return { membership, card };
+}
+
+export async function applySupabaseMembership(
+  userId: string,
+  memberType: 'membro' | 'voluntario',
+  motivation: string,
+  skills: string,
+): Promise<MembershipInfo> {
+  const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
+
+  if (sb) {
+    try {
+      const { data, error } = await sb
+        .from('memberships')
+        .upsert(
+          {
+            user_id: userId,
+            member_type: memberType,
+            motivation: motivation.trim(),
+            skills: skills.trim(),
+            status: 'pendente',
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'user_id' },
+        )
+        .select('id, member_type, status, motivation, skills, joined_at')
+        .single();
+
+      if (!error && data) {
+        const info: MembershipInfo = {
+          id: Number(data.id),
+          memberType: String(data.member_type),
+          status: String(data.status),
+          motivation: data.motivation ? String(data.motivation) : null,
+          skills: data.skills ? String(data.skills) : null,
+          joinedAt: data.joined_at ? String(data.joined_at) : null,
+        };
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(`${LOCAL_MEMBERSHIP_PREFIX}${userId}`, JSON.stringify(info));
+        }
+        return info;
+      }
+    } catch {
+      // Fall back to local cache
+    }
+  }
+
+  const localMembership: MembershipInfo = {
+    id: Date.now(),
+    memberType,
+    status: 'pendente',
+    motivation: motivation.trim(),
+    skills: skills.trim() || null,
+    joinedAt: null,
+  };
+  if (typeof window !== 'undefined') {
+    window.localStorage.setItem(`${LOCAL_MEMBERSHIP_PREFIX}${userId}`, JSON.stringify(localMembership));
+  }
+  return localMembership;
+}
+
+export async function verifySupabaseCardByToken(token: string): Promise<{
+  valid: boolean;
+  cardNumber?: string;
+  memberName?: string;
+  memberRole?: string;
+  memberType?: string;
+  status?: string;
+  issuedAt?: string;
+  expiresAt?: string;
+  error?: string;
+} | null> {
+  const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
+  if (!sb) return null;
+
+  try {
+    const { data, error } = await sb.rpc('verify_member_card_by_token', {
+      p_token: token,
+    });
+    if (error || !data) return null;
+    return data as {
+      valid: boolean;
+      cardNumber?: string;
+      memberName?: string;
+      memberRole?: string;
+      memberType?: string;
+      status?: string;
+      issuedAt?: string;
+      expiresAt?: string;
+      error?: string;
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function createStaticAdminDemoCard(userId: string): MemberCardInfo {
+  const now = new Date();
+  const exp = new Date();
+  exp.setFullYear(exp.getFullYear() + 2);
+  return {
+    id: 1,
+    cardNumber: generateFallbackCardNumber(userId),
+    verificationToken: `orera-static-${userId.slice(0, 12)}`,
+    status: 'ativo',
+    issuedAt: now.toISOString(),
+    expiresAt: exp.toISOString(),
+  };
+}
+

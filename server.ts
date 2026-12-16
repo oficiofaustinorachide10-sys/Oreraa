@@ -108,9 +108,17 @@ async function ensureMemberCardForUser(userId: number): Promise<typeof memberCar
   }
 
   const year = new Date().getFullYear();
-  const suffix = String(userId).padStart(4, '0');
-  const randomTag = crypto.randomBytes(2).toString('hex').toUpperCase();
-  const cardNumber = `ORERA-${year}-${suffix}-${randomTag}`;
+  const baseNumber = `ORERA-${year}${String(userId).padStart(3, '0')}`;
+  const collision = await db
+    .select({ id: memberCards.id })
+    .from(memberCards)
+    .where(eq(memberCards.cardNumber, baseNumber))
+    .limit(1);
+
+  const cardNumber =
+    collision.length === 0
+      ? baseNumber
+      : `${baseNumber}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
   const verificationToken = crypto.randomBytes(16).toString('hex');
   const expiresAt = new Date();
   expiresAt.setFullYear(expiresAt.getFullYear() + 2);
@@ -1072,9 +1080,11 @@ app.get('/api/cards/verify/:token', async (req, res) => {
         expiresAt: memberCards.expiresAt,
         memberName: users.displayName,
         memberRole: users.role,
+        memberType: memberships.memberType,
       })
       .from(memberCards)
       .innerJoin(users, eq(memberCards.userId, users.id))
+      .leftJoin(memberships, eq(memberships.userId, users.id))
       .where(eq(memberCards.verificationToken, token))
       .limit(1);
 
@@ -1085,12 +1095,14 @@ app.get('/api/cards/verify/:token', async (req, res) => {
 
     const card = rows[0];
     const isExpired = new Date(card.expiresAt).getTime() < Date.now();
+    const isActive = card.status === 'ativo';
     res.json({
-      valid: card.status === 'ativo' && !isExpired,
+      valid: isActive && !isExpired,
       cardNumber: card.cardNumber,
       memberName: card.memberName,
       memberRole: card.memberRole,
-      status: isExpired ? 'expirado' : card.status,
+      memberType: card.memberType || 'membro',
+      status: isExpired ? 'expirado' : isActive ? 'ativo' : 'inativo',
       issuedAt: card.issuedAt,
       expiresAt: card.expiresAt,
     });
@@ -1750,6 +1762,7 @@ app.get(
           displayName: users.displayName,
           email: users.email,
           phone: users.phone,
+          avatarUrl: users.avatarUrl,
           province: users.province,
           role: users.role,
           memberType: memberships.memberType,
@@ -1758,8 +1771,12 @@ app.get(
           skills: memberships.skills,
           joinedAt: memberships.joinedAt,
           createdAt: memberships.createdAt,
+          cardId: memberCards.id,
           cardNumber: memberCards.cardNumber,
           cardStatus: memberCards.status,
+          cardIssuedAt: memberCards.issuedAt,
+          cardExpiresAt: memberCards.expiresAt,
+          verificationToken: memberCards.verificationToken,
         })
         .from(memberships)
         .innerJoin(users, eq(memberships.userId, users.id))
@@ -1843,10 +1860,10 @@ app.patch(
             message: `A sua adesão foi aprovada e o seu cartão digital (${card.cardNumber}) já está disponível.`,
             type: 'sucesso',
           });
-        } else if (status === 'suspenso') {
+        } else if (status === 'suspenso' || status === 'rejeitado') {
           await db
             .update(memberCards)
-            .set({ status: 'suspenso' })
+            .set({ status: 'inativo' })
             .where(eq(memberCards.userId, targetUser.id));
         }
       }
@@ -1863,6 +1880,54 @@ app.patch(
     } catch (error) {
       console.error('Member status update error:', error);
       res.status(500).json({ error: 'Erro ao atualizar estado do membro.' });
+    }
+  },
+);
+
+app.patch(
+  '/api/admin/members/:id/card-status',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const membershipId = Number(req.params.id);
+      const cardStatus = sanitizeText(req.body?.cardStatus, 20).toLowerCase();
+      if (!['ativo', 'inativo'].includes(cardStatus)) {
+        res.status(400).json({ error: 'Estado do cartão inválido. Use Activo ou Inactivo.' });
+        return;
+      }
+
+      const [membership] = await db
+        .select()
+        .from(memberships)
+        .where(eq(memberships.id, membershipId))
+        .limit(1);
+
+      if (!membership) {
+        res.status(404).json({ error: 'Registo de adesão não encontrado.' });
+        return;
+      }
+
+      const card = await ensureMemberCardForUser(membership.userId);
+      const [updatedCard] = await db
+        .update(memberCards)
+        .set({ status: cardStatus })
+        .where(eq(memberCards.id, card.id))
+        .returning();
+
+      await logAudit(
+        req.dbUser!.email,
+        req.dbUser!.role,
+        `CARTAO_${cardStatus.toUpperCase()}`,
+        'member_cards',
+        card.id,
+        `Cartão ${card.cardNumber} definido como ${cardStatus === 'ativo' ? 'Activo' : 'Inactivo'}`,
+      );
+
+      res.json({ card: updatedCard });
+    } catch (error) {
+      console.error('Card status update error:', error);
+      res.status(500).json({ error: 'Erro ao atualizar estado do cartão.' });
     }
   },
 );

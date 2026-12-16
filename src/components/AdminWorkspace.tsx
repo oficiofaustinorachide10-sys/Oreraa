@@ -87,6 +87,7 @@ interface MemberAdminRow {
   motivation: string | null;
   cardNumber: string | null;
   cardStatus: string | null;
+  cardExpiresAt?: string | null;
 }
 
 interface AdminUserRow {
@@ -245,6 +246,23 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     } else {
       const j = await res.json();
       setErrorMsg(j.error || 'Sem permissão ou erro na operação.');
+    }
+  };
+
+  const handleCardStatusToggle = async (membershipId: number, currentCardStatus: string | null) => {
+    const nextStatus = currentCardStatus === 'ativo' ? 'inativo' : 'ativo';
+    const res = await authFetch(`/api/admin/members/${membershipId}/card-status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ cardStatus: nextStatus }),
+    });
+    if (res.ok) {
+      await loadAllAdmin();
+      showSuccess(
+        `Cartão do membro definido como ${nextStatus === 'ativo' ? 'Activo' : 'Inactivo'}.`,
+      );
+    } else {
+      const j = await res.json();
+      setErrorMsg(j.error || 'Erro ao alterar estado do cartão.');
     }
   };
 
@@ -778,46 +796,110 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         <tr>
                           <th className="py-2.5 pr-3">Membro</th>
                           <th className="py-2.5 pr-3">Tipo</th>
-                          <th className="py-2.5 pr-3">Estado</th>
-                          <th className="py-2.5 pr-3">Cartão</th>
+                          <th className="py-2.5 pr-3">Candidatura</th>
+                          <th className="py-2.5 pr-3">Cartão / Validade</th>
+                          <th className="py-2.5 pr-3">Estado Cartão</th>
                           <th className="py-2.5 text-right">Acções</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-stone-100">
-                        {membersList.map((m) => (
-                          <tr key={m.membershipId}>
-                            <td className="py-3 pr-3">
-                              <p className="font-semibold text-stone-900">{m.displayName}</p>
-                              <p className="text-stone-500">{m.email}</p>
-                            </td>
-                            <td className="py-3 pr-3">{m.memberType}</td>
-                            <td className="py-3 pr-3 font-semibold">{m.status}</td>
-                            <td className="py-3 pr-3 font-mono">{m.cardNumber ?? '—'}</td>
-                            <td className="py-3 text-right space-x-1 whitespace-nowrap">
-                              <button
-                                type="button"
-                                onClick={() => handleMemberStatus(m.membershipId, 'aprovado')}
-                                className="rounded bg-emerald-700 px-2.5 py-1 text-white font-semibold"
-                              >
-                                Aprovar
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleMemberStatus(m.membershipId, 'suspenso')}
-                                className="rounded bg-amber-600 px-2.5 py-1 text-white font-semibold"
-                              >
-                                Suspender
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleMemberStatus(m.membershipId, 'rejeitado')}
-                                className="rounded bg-red-700 px-2.5 py-1 text-white font-semibold"
-                              >
-                                Rejeitar
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
+                        {membersList.map((m) => {
+                          const isCardActive = m.cardStatus === 'ativo';
+                          const statusBadge =
+                            m.status === 'aprovado'
+                              ? 'Candidato Aceite'
+                              : m.status === 'pendente'
+                                ? 'Candidato Pendente'
+                                : m.status;
+                          return (
+                            <tr key={m.membershipId}>
+                              <td className="py-3 pr-3">
+                                <p className="font-semibold text-stone-900">{m.displayName}</p>
+                                <p className="text-stone-500">{m.email}</p>
+                                {m.phone && (
+                                  <p className="text-[11px] text-stone-500 font-mono">{m.phone}</p>
+                                )}
+                              </td>
+                              <td className="py-3 pr-3 capitalize">{m.memberType}</td>
+                              <td className="py-3 pr-3">
+                                <span
+                                  className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                                    m.status === 'aprovado'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : m.status === 'pendente'
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-red-100 text-red-800'
+                                  }`}
+                                >
+                                  {statusBadge}
+                                </span>
+                              </td>
+                              <td className="py-3 pr-3 font-mono">
+                                <p className="font-semibold text-stone-900">
+                                  {m.cardNumber ?? '—'}
+                                </p>
+                                {m.cardExpiresAt && (
+                                  <p className="text-[11px] text-stone-500 tabular-nums">
+                                    Val: {new Date(m.cardExpiresAt).toLocaleDateString('pt-PT')}
+                                  </p>
+                                )}
+                              </td>
+                              <td className="py-3 pr-3">
+                                {m.cardNumber ? (
+                                  <span
+                                    className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                                      isCardActive
+                                        ? 'bg-[#4C1D95] text-white'
+                                        : 'bg-stone-200 text-stone-700'
+                                    }`}
+                                  >
+                                    {isCardActive ? 'Activo' : 'Inactivo'}
+                                  </span>
+                                ) : (
+                                  <span className="text-stone-400">Não emitido</span>
+                                )}
+                              </td>
+                              <td className="py-3 text-right space-x-1 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => handleMemberStatus(m.membershipId, 'aprovado')}
+                                  className="rounded bg-emerald-700 px-2.5 py-1 text-white font-semibold hover:bg-emerald-800"
+                                >
+                                  {m.cardNumber ? 'Aprovar' : 'Aprovar e Emitir'}
+                                </button>
+                                {m.cardNumber && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleCardStatusToggle(m.membershipId, m.cardStatus)
+                                    }
+                                    className={`rounded px-2.5 py-1 font-semibold text-white ${
+                                      isCardActive
+                                        ? 'bg-stone-700 hover:bg-stone-800'
+                                        : 'bg-[#4C1D95] hover:bg-[#3B0764]'
+                                    }`}
+                                  >
+                                    {isCardActive ? 'Desactivar Cartão' : 'Activar Cartão'}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleMemberStatus(m.membershipId, 'suspenso')}
+                                  className="rounded bg-amber-600 px-2.5 py-1 text-white font-semibold"
+                                >
+                                  Suspender
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleMemberStatus(m.membershipId, 'rejeitado')}
+                                  className="rounded bg-red-700 px-2.5 py-1 text-white font-semibold"
+                                >
+                                  Rejeitar
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

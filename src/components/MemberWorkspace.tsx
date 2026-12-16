@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { QRCodeSVG } from 'qrcode.react';
 import {
   Bell,
   BookOpen,
@@ -11,18 +10,18 @@ import {
   Lightbulb,
   LogOut,
   MessageSquare,
-  Printer,
   Settings,
   ShieldAlert,
   User,
 } from 'lucide-react';
 import { authFetch, logOut } from '../lib/authClient';
-import { OreraLogo } from './OreraLogo';
+import { MemberDigitalCard } from './MemberDigitalCard';
 import type {
   ActivityItem,
   AnnouncementItem,
   DocumentItem,
   EventItem,
+  OrganizationSettings,
   SessionData,
 } from '../types/orera';
 import type { WorkspaceArea } from './Header';
@@ -81,6 +80,7 @@ interface MemberDashboardPayload {
 
 interface MemberWorkspaceProps {
   session: SessionData;
+  settings?: OrganizationSettings | null;
   onSelectArea: (area: WorkspaceArea) => void;
   onOpenSOS: () => void;
   onOpenAuth: () => void;
@@ -90,6 +90,7 @@ interface MemberWorkspaceProps {
 
 export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   session,
+  settings,
   onSelectArea,
   onOpenSOS,
   onOpenAuth,
@@ -129,10 +130,13 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   const loadDashboard = async () => {
     setLoading(true);
     try {
-      const res = await authFetch('/api/member/dashboard');
-      if (res.ok) {
+      const res = await authFetch('./api/member/dashboard');
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
         setData(await res.json());
       }
+    } catch {
+      // Static environment omits /api/member/dashboard
     } finally {
       setLoading(false);
     }
@@ -164,25 +168,30 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('/api/me/profile', {
-      method: 'PATCH',
-      body: JSON.stringify({
-        displayName,
-        phone,
-        province,
-        district,
-        bio,
-        avatarUrl,
-        photoConsent,
-        isMinor,
-        guardianConsent,
-        notificationPrefs: prefs,
-      }),
-    });
-    const json = await res.json();
-    if (res.ok) {
-      await onSessionRefresh();
-      showNotice(json.message || 'Perfil atualizado.');
+    try {
+      const res = await authFetch('./api/me/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          displayName,
+          phone,
+          province,
+          district,
+          bio,
+          avatarUrl,
+          photoConsent,
+          isMinor,
+          guardianConsent,
+          notificationPrefs: prefs,
+        }),
+      });
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const json = await res.json();
+        await onSessionRefresh();
+        showNotice(json.message || 'Perfil atualizado.');
+      }
+    } catch {
+      showNotice('Alterações locais registadas.');
     }
   };
 
@@ -378,12 +387,19 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                     )}
 
                     <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-                      <div className="rounded-xl border border-stone-200 bg-white p-4">
+                      <button
+                        type="button"
+                        onClick={() => setTab('card')}
+                        className="rounded-xl border border-stone-200 bg-white p-4 text-left hover:border-purple-300 transition-colors"
+                      >
                         <p className="text-xs text-stone-500">Cartão Digital</p>
                         <p className="mt-1 font-mono text-sm font-bold text-stone-950">
-                          {session.card ? session.card.cardNumber : 'Pendente'}
+                          {session.card ? session.card.cardNumber : 'Candidato Pendente'}
                         </p>
-                      </div>
+                        <p className="mt-0.5 text-[11px] font-semibold text-[#4C1D95]">
+                          {session.card ? 'Candidato Aceite · Ver cartão →' : 'Ver modelo →'}
+                        </p>
+                      </button>
                       <div className="rounded-xl border border-stone-200 bg-white p-4">
                         <p className="text-xs text-stone-500">Eventos Disponíveis</p>
                         <p className="mt-1 font-mono text-2xl font-bold text-stone-950 tabular-nums">
@@ -542,94 +558,16 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
 
                 {/* MEU CARTÃO DIGITAL */}
                 {tab === 'card' && (
-                  <div className="rounded-xl border border-stone-200 bg-white p-6">
-                    <div className="flex flex-wrap items-center justify-between gap-4 no-print">
-                      <div>
-                        <h2 className="text-xl font-semibold text-stone-950">
-                          Cartão Digital de Membro
-                        </h2>
-                        <p className="text-xs text-stone-500">
-                          QR Code de verificação de autenticidade sem exposição de dados privados.
-                        </p>
-                      </div>
-                      {session.card && (
-                        <div className="flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() => onVerifyCardToken(session.card!.verificationToken)}
-                            className="rounded-lg border border-stone-300 px-3 py-1.5 text-xs font-semibold text-stone-800 hover:bg-stone-50"
-                          >
-                            Testar Verificação Pública
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => window.print()}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#4C1D95] px-3 py-1.5 text-xs font-semibold text-white"
-                          >
-                            <Printer className="h-3.5 w-3.5" />
-                            Imprimir
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    {!session.card ? (
-                      <div className="mt-6 rounded-xl border border-stone-200 bg-stone-50 p-6 text-sm text-stone-600">
-                        O cartão digital é emitido automaticamente assim que a sua adesão for
-                        aprovada pela administração.
-                      </div>
-                    ) : (
-                      <div className="mt-6 mx-auto max-w-md overflow-hidden rounded-2xl border border-purple-200 bg-gradient-to-br from-white via-[#FBF9F5] to-purple-50 p-6 shadow-md">
-                        <div className="flex items-center justify-between border-b border-stone-200 pb-4">
-                          <OreraLogo variant="card" />
-                          <span className="font-mono text-xs font-semibold uppercase text-[#4C1D95]">
-                            {session.card.status}
-                          </span>
-                        </div>
-
-                        <div className="mt-5 flex items-center gap-4">
-                          <div className="h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-stone-200 bg-stone-100 flex items-center justify-center">
-                            {session.user.avatarUrl ? (
-                              <img
-                                src={session.user.avatarUrl}
-                                alt={session.user.displayName}
-                                referrerPolicy="no-referrer"
-                                className="h-full w-full object-cover"
-                              />
-                            ) : (
-                              <User className="h-8 w-8 text-stone-400" />
-                            )}
-                          </div>
-                          <div>
-                            <p className="text-xs font-semibold uppercase text-[#4C1D95]">
-                              {session.user.role}
-                            </p>
-                            <h3 className="text-lg font-bold text-stone-950">
-                              {session.user.displayName}
-                            </h3>
-                            <p className="mt-1 font-mono text-xs font-semibold text-stone-700 tabular-nums">
-                              ID: {session.card.cardNumber}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="mt-6 flex items-center justify-between gap-4 border-t border-stone-200 pt-4 text-xs text-stone-600">
-                          <div className="space-y-1 tabular-nums">
-                            <p>
-                              <span className="font-semibold text-stone-800">Adesão:</span>{' '}
-                              {new Date(session.card.issuedAt).toLocaleDateString('pt-PT')}
-                            </p>
-                            <p>
-                              <span className="font-semibold text-stone-800">Validade:</span>{' '}
-                              {new Date(session.card.expiresAt).toLocaleDateString('pt-PT')}
-                            </p>
-                          </div>
-                          <div className="rounded-lg border border-stone-200 bg-white p-2">
-                            <QRCodeSVG value={verifyUrl} size={78} level="M" />
-                          </div>
-                        </div>
-                      </div>
-                    )}
+                  <div className="rounded-xl border border-stone-200 bg-white p-4 sm:p-6">
+                    <MemberDigitalCard
+                      user={session.user}
+                      membership={session.membership}
+                      card={session.card}
+                      settings={settings}
+                      verifyUrl={verifyUrl}
+                      onVerifyCardToken={onVerifyCardToken}
+                      onRequestMembership={onOpenAuth}
+                    />
                   </div>
                 )}
 

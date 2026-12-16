@@ -10,8 +10,11 @@ import {
   subscribeAuthChanges,
 } from './lib/authClient';
 import {
+  createStaticAdminDemoCard,
   fetchAllSupabaseEngagementMaps,
   fetchSupabaseActiveMembersCount,
+  fetchSupabaseMemberBundle,
+  isOwnerAdminEmail,
   saveSupabaseDisplayName,
   subscribeActiveMembersRealtime,
   subscribeGlobalEngagementRealtime,
@@ -265,9 +268,18 @@ export default function App() {
               : backendSession?.user.displayName) || sbOutcome.profile.display_name;
           const resolvedAvatar =
             sbOutcome.profile.avatar_url || backendSession?.user.avatarUrl || '';
-          const resolvedRole = (backendSession?.user.role ||
-            sbOutcome.profile.role ||
-            'visitante') as AppRole;
+          const ownerAdmin = isOwnerAdminEmail(sbUser.email);
+          const resolvedRole = (ownerAdmin
+            ? 'superadministrador'
+            : backendSession?.user.role || sbOutcome.profile.role || 'visitante') as AppRole;
+
+          const sbMemberBundle = !backendSession
+            ? await fetchSupabaseMemberBundle(sbUser.id)
+            : null;
+          const resolvedCard =
+            backendSession?.card ??
+            sbMemberBundle?.card ??
+            (ownerAdmin && !backendSession ? createStaticAdminDemoCard(sbUser.id) : null);
 
           const mergedSession: SessionData = backendSession
             ? {
@@ -290,7 +302,7 @@ export default function App() {
                   email: sbOutcome.profile.email || sbUser.email || '',
                   displayName: resolvedDisplayName,
                   avatarUrl: resolvedAvatar || null,
-                  phone: null,
+                  phone: sbOutcome.profile.phone || null,
                   province: null,
                   district: null,
                   bio: null,
@@ -306,8 +318,8 @@ export default function App() {
                   },
                   createdAt: sbOutcome.profile.created_at || new Date().toISOString(),
                 },
-                membership: null,
-                card: null,
+                membership: sbMemberBundle?.membership ?? null,
+                card: resolvedCard,
                 partner: null,
                 unreadNotifications: 0,
                 needsDisplayNameSetup: !resolvedProfileCompleted,
@@ -622,6 +634,7 @@ export default function App() {
         {activeArea === 'member' && session && (
           <MemberWorkspace
             session={session}
+            settings={publicData.settings}
             onSelectArea={setActiveArea}
             onOpenSOS={() => setSosOpen(true)}
             onOpenAuth={() => setAuthOpen(true)}

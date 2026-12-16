@@ -17,6 +17,7 @@ import {
   signInWithGoogle,
   signInWithGoogleDirectRedirect,
 } from '../lib/authClient';
+import { applySupabaseMembership } from '../lib/supabaseData';
 import type { SessionData } from '../types/orera';
 
 interface AuthModalProps {
@@ -135,19 +136,32 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      const res = await authFetch('/api/memberships/apply', {
+      const res = await authFetch('./api/memberships/apply', {
         method: 'POST',
         body: JSON.stringify({ memberType, motivation, skills }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Erro ao submeter candidatura.');
-      } else {
-        setSuccessMsg(data.message);
-        await onSessionRefresh();
+      const ct = res.headers.get('content-type') || '';
+      if (ct.includes('application/json')) {
+        const data = await res.json();
+        if (!res.ok) {
+          setErrorMsg(data.error || 'Erro ao submeter candidatura.');
+        } else {
+          setSuccessMsg(data.message);
+          await onSessionRefresh();
+        }
+        return;
       }
+      throw new Error('Static deployment fallback');
     } catch {
-      setErrorMsg('Erro de ligação ao servidor.');
+      if (session?.user.uid) {
+        await applySupabaseMembership(session.user.uid, memberType, motivation, skills);
+        setSuccessMsg(
+          'Candidatura a membro registada! O seu cartão ficará em estado Candidato Pendente até aprovação da administração.',
+        );
+        await onSessionRefresh();
+      } else {
+        setErrorMsg('Erro de ligação ao servidor.');
+      }
     }
   };
 
