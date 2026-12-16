@@ -56,17 +56,23 @@ interface PublicPortalProps {
   onRefreshPublic: () => Promise<void>;
 }
 
+const HERO_CAROUSEL_INTERVAL_MS = 10_000;
+
 const HERO_SLIDES = [
   {
-    image: '/src/assets/images/hero_orera_community_1797338954566.jpg',
+    image: 'src/assets/images/hero_orera_community_1797338954566.jpg',
     alt: 'Raparigas e jovens mulheres reunidas em acção comunitária pela ORERA',
   },
   {
-    image: '/src/assets/images/project_education_girls_1797338954458.jpg',
+    image: 'src/assets/images/project_education_girls_1797338954458.jpg',
     alt: 'Actividades educativas e mentoria comunitária para raparigas',
   },
   {
-    image: '/src/assets/images/news_leadership_forum_1797338957356.jpg',
+    image: 'src/assets/images/project_protection_support_1797338956726.jpg',
+    alt: 'Acolhimento seguro, escuta activa e apoio comunitário da ORERA',
+  },
+  {
+    image: 'src/assets/images/news_leadership_forum_1797338957356.jpg',
     alt: 'Mobilização comunitária, liderança e cidadania juvenil da ORERA',
   },
 ];
@@ -84,9 +90,16 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
 }) => {
   const settings = data.settings;
 
-  // Hero background slide & optional institutional video fallback
+  // Hero background carousel (auto-rotates every 10 seconds)
   const [heroSlideIdx, setHeroSlideIdx] = useState(0);
-  const [videoAvailable, setVideoAvailable] = useState(true);
+
+  useEffect(() => {
+    if (activePage !== 'home' || HERO_SLIDES.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setHeroSlideIdx((prev) => (prev + 1) % HERO_SLIDES.length);
+    }, HERO_CAROUSEL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [activePage, heroSlideIdx]);
 
   // Lightbox & inline card interaction states
   const [lightboxImage, setLightboxImage] = useState<LightboxImageItem | null>(null);
@@ -432,27 +445,19 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
         <div>
           {/* 1. HERO SECTION */}
           <section className="relative overflow-hidden bg-[#3B0764] min-h-[540px] sm:min-h-[580px] lg:min-h-[615px] flex items-center">
-            {/* Background Media Layer (Auto-playing muted looping video if available + seamless static/slide fallback) */}
+            {/* Background Media Layer (Auto-rotating 10s cross-fade carousel) */}
             <div className="absolute inset-0">
-              <img
-                src={resolveAssetUrl(activeSlide.image)}
-                alt={activeSlide.alt}
-                className="h-full w-full object-cover object-center transition-opacity duration-500"
-              />
-              {videoAvailable && (
-                <video
-                  autoPlay
-                  muted
-                  loop
-                  playsInline
-                  preload="metadata"
-                  poster={resolveAssetUrl(activeSlide.image)}
-                  onError={() => setVideoAvailable(false)}
-                  className="absolute inset-0 h-full w-full object-cover object-center"
-                >
-                  <source src={resolveAssetUrl('assets/hero-orera.mp4')} type="video/mp4" />
-                </video>
-              )}
+              {HERO_SLIDES.map((slide, idx) => (
+                <img
+                  key={slide.image}
+                  src={resolveAssetUrl(slide.image)}
+                  alt={slide.alt}
+                  aria-hidden={heroSlideIdx !== idx}
+                  className={`absolute inset-0 h-full w-full object-cover object-center transition-opacity duration-1000 ease-in-out ${
+                    heroSlideIdx === idx ? 'opacity-100' : 'opacity-0'
+                  }`}
+                />
+              ))}
 
               {/* Purple Translucent Gradient Overlay (Exact Reference Tonalidade) */}
               <div
