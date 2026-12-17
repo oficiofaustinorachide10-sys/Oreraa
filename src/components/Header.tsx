@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, Calendar, CheckCheck, Menu, Search, ShieldAlert, User, Users, X } from 'lucide-react';
+import { Bell, Calendar, CheckCheck, Menu, Search, ShieldAlert, ShieldCheck, User, Users, X } from 'lucide-react';
+import { isOwnerAdminEmail } from '../lib/supabaseData';
 import { OreraLogo } from './OreraLogo';
 import type { NotificationItem, SessionData } from '../types/orera';
 
@@ -85,6 +86,12 @@ export const Header: React.FC<HeaderProps> = ({
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const isVerifiedOwnerAdmin = Boolean(
+    session &&
+      session.user.role === 'superadministrador' &&
+      isOwnerAdminEmail(session.user.email),
+  );
+
   const handleReservedClick = () => {
     setMobileMenuOpen(false);
     setNotifOpen(false);
@@ -92,8 +99,7 @@ export const Header: React.FC<HeaderProps> = ({
       onOpenAuth();
       return;
     }
-    const role = session.user.role;
-    if (['administrador', 'superadministrador', 'coordenador', 'editor'].includes(role)) {
+    if (isVerifiedOwnerAdmin) {
       onSelectArea('admin');
     } else {
       onSelectArea('member');
@@ -314,6 +320,25 @@ export const Header: React.FC<HeaderProps> = ({
             <span>Pedir Socorro</span>
           </button>
 
+          {isVerifiedOwnerAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onSelectArea('admin');
+              }}
+              className={`hidden sm:inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-bold shadow-sm transition-all whitespace-nowrap shrink-0 ${
+                activeArea === 'admin'
+                  ? 'bg-[#2E1065] text-amber-300 ring-2 ring-amber-300/60'
+                  : 'border border-purple-300 bg-purple-50 text-[#4C1D95] hover:bg-purple-100'
+              }`}
+              title="Centro de Controlo Exclusivo do Superadministrador"
+            >
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Painel Admin</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleReservedClick}
@@ -405,6 +430,19 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
 
             <div className="flex flex-col sm:flex-row gap-2">
+              {isVerifiedOwnerAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onSelectArea('admin');
+                  }}
+                  className="inline-flex items-center justify-center gap-2 rounded-full border border-purple-300 bg-purple-50 px-4 py-2.5 text-sm font-bold text-[#4C1D95]"
+                >
+                  <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                  <span>Painel Admin</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleReservedClick}

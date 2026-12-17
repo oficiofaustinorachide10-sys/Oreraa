@@ -44,6 +44,7 @@ import {
 import { ensureSeeded } from './src/db/seed.ts';
 import {
   ALL_ROLES,
+  INITIAL_ADMIN_EMAIL,
   optionalAuth,
   requireAuth,
   requireRole,
@@ -61,6 +62,19 @@ const PORT = Number(process.env['PORT'] || 3000);
 
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '8mb' }));
+
+const realtimeClients = new Set<express.Response>();
+
+function broadcastRealtime(topic: 'engagement' | 'feed' | 'community', payload: Record<string, unknown> = {}) {
+  const message = `event: orera-update\ndata: ${JSON.stringify({ topic, at: new Date().toISOString(), ...payload })}\n\n`;
+  for (const client of realtimeClients) {
+    try {
+      client.write(message);
+    } catch {
+      realtimeClients.delete(client);
+    }
+  }
+}
 
 const ADMIN_ROLES = ['administrador', 'superadministrador'];
 const COORDINATION_ROLES = ['coordenador', 'administrador', 'superadministrador'];
@@ -239,6 +253,32 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
 });
 
+// Real-time Server-Sent Events stream for stars, comments, and live feed
+app.get('/api/realtime/stream', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, at: new Date().toISOString() })}\n\n`);
+  realtimeClients.add(res);
+
+  const keepAlive = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(keepAlive);
+      realtimeClients.delete(res);
+    }
+  }, 25_000);
+
+  req.on('close', () => {
+    clearInterval(keepAlive);
+    realtimeClients.delete(res);
+  });
+});
+
 // Public Supabase client configuration (read from build-time or runtime Secrets)
 app.get('/api/auth/config', (_req, res) => {
   const rawUrl = (
@@ -303,12 +343,13 @@ async function getPublicationSummary(
     .from(publicationStars)
     .where(and(eq(publicationStars.entityType, entityType), eq(publicationStars.entityId, entityId)));
 
-  const [{ value: commentsCount }] = await db
-    .select({ value: count() })
+  const commentRows = await db
+    .select({ status: publicationComments.status })
     .from(publicationComments)
     .where(
       and(eq(publicationComments.entityType, entityType), eq(publicationComments.entityId, entityId)),
     );
+  const commentsCount = commentRows.filter((c) => !c.status || c.status === 'ativo').length;
 
   const [viewRow] = await db
     .select({ viewsCount: publicationViews.viewsCount })
@@ -330,7 +371,7 @@ async function getPublicationSummary(
     likesCount: ratingsCount,
     userLiked: Boolean(userRating),
     viewsCount: Number(viewRow?.viewsCount ?? 0),
-    commentsCount: Number(commentsCount),
+    commentsCount,
     userRating,
   };
 }
@@ -892,7 +933,29 @@ app.get('/api/publications/:entityType/:entityId/feedback', optionalAuth, async 
       )
       .orderBy(desc(publicationComments.createdAt));
 
-    const comments = allComments.filter((c) => !c.status || c.status === 'ativo');
+    const allUsersList = await db
+      .select({
+        id: users.id,
+        displayName: users.displayName,
+        avatarUrl: users.avatarUrl,
+        role: users.role,
+        province: users.province,
+      })
+      .from(users);
+    const usersById = new Map(allUsersList.map((u) => [u.id, u]));
+
+    const comments = allComments
+      .filter((c) => !c.status || c.status === 'ativo')
+      .map((c) => {
+        const author = usersById.get(c.userId);
+        return {
+          ...c,
+          authorName: author?.displayName || c.authorName,
+          authorAvatar: author?.avatarUrl ?? c.authorAvatar,
+          authorRole: author?.role || 'visitante',
+          authorProvince: author?.province ?? null,
+        };
+      });
     res.json({ summary, comments });
   } catch (error) {
     console.error('Load publication feedback error:', error);
@@ -921,7 +984,7 @@ app.post('/api/publications/:entityType/:entityId/like', requireAuth, async (req
     }
 
     const existing = await db
-      .select({ id: publicationStars.id })
+      .select({ id: publicationStars.id, rating: publicationStars.rating })
       .from(publicationStars)
       .where(
         and(
@@ -932,26 +995,32 @@ app.post('/api/publications/:entityType/:entityId/like', requireAuth, async (req
       )
       .limit(1);
 
-    let liked = false;
-    if (existing.length > 0) {
-      await db
-        .delete(publicationStars)
-        .where(eq(publicationStars.id, existing[0].id));
-      liked = false;
-    } else {
+    // Stars are permanent and cannot be removed once given
+    if (existing.length === 0) {
       await db.insert(publicationStars).values({
         entityType,
         entityId,
         userId: req.dbUser!.id,
         rating: 5,
       });
-      liked = true;
     }
 
     const summary = await getPublicationSummary(entityType, entityId, req.dbUser!.id);
-    res.json({ liked, summary });
+    if (existing.length === 0) {
+      broadcastRealtime('engagement', { entityType, entityId });
+    }
+    res.json({
+      liked: true,
+      permanent: true,
+      alreadyStarred: existing.length > 0,
+      summary,
+      message:
+        existing.length > 0
+          ? 'A sua estrela já está registada permanentemente.'
+          : 'Estrela registada permanentemente.',
+    });
   } catch (error) {
-    console.error('Toggle star like error:', error);
+    console.error('Permanent star like error:', error);
     res.status(500).json({ error: 'Erro ao registar reacção em estrela.' });
   }
 });
@@ -992,6 +1061,7 @@ app.post('/api/publications/:entityType/:entityId/view', async (req, res) => {
       });
     }
 
+    broadcastRealtime('engagement', { entityType, entityId });
     res.json({ viewsCount });
   } catch (error) {
     console.error('Increment view count error:', error);
@@ -1043,7 +1113,8 @@ app.post('/api/publications/:entityType/:entityId/stars', requireAuth, async (re
       });
 
     const summary = await getPublicationSummary(entityType, entityId, req.dbUser!.id);
-    res.json({ summary, message: 'Avaliação por estrelas guardada com sucesso.' });
+    broadcastRealtime('engagement', { entityType, entityId });
+    res.json({ summary, permanent: true, message: 'Avaliação por estrelas guardada permanentemente.' });
   } catch (error) {
     console.error('Rate publication error:', error);
     res.status(500).json({ error: 'Erro ao atribuir estrela à publicação.' });
@@ -1090,7 +1161,15 @@ app.post('/api/publications/:entityType/:entityId/comments', requireAuth, async 
       .returning();
 
     const summary = await getPublicationSummary(entityType, entityId, req.dbUser!.id);
-    res.status(201).json({ comment: created, summary });
+    broadcastRealtime('engagement', { entityType, entityId });
+    res.status(201).json({
+      comment: {
+        ...created,
+        authorRole: req.dbUser!.role,
+        authorProvince: req.dbUser!.province ?? null,
+      },
+      summary,
+    });
   } catch (error) {
     console.error('Create publication comment error:', error);
     res.status(500).json({ error: 'Erro ao publicar comentário.' });
@@ -1149,7 +1228,24 @@ app.patch('/api/publications/comments/:commentId', requireAuth, async (req: Auth
       actorRole: req.dbUser!.role,
     });
 
-    res.json({ comment: updated });
+    broadcastRealtime('engagement', {
+      entityType: comment.entityType,
+      entityId: comment.entityId,
+    });
+    const [author] = await db
+      .select({ displayName: users.displayName, avatarUrl: users.avatarUrl, role: users.role, province: users.province })
+      .from(users)
+      .where(eq(users.id, updated.userId))
+      .limit(1);
+    res.json({
+      comment: {
+        ...updated,
+        authorName: author?.displayName || updated.authorName,
+        authorAvatar: author?.avatarUrl ?? updated.authorAvatar,
+        authorRole: author?.role || 'visitante',
+        authorProvince: author?.province ?? null,
+      },
+    });
   } catch (error) {
     console.error('Edit comment error:', error);
     res.status(500).json({ error: 'Erro ao editar comentário.' });
@@ -1196,6 +1292,10 @@ app.delete('/api/publications/comments/:commentId', requireAuth, async (req: Aut
       comment.entityId,
       req.dbUser!.id,
     );
+    broadcastRealtime('engagement', {
+      entityType: comment.entityType,
+      entityId: comment.entityId,
+    });
     res.json({ ok: true, summary });
   } catch (error) {
     console.error('Delete comment error:', error);
@@ -1617,6 +1717,15 @@ app.patch('/api/me/profile', requireAuth, async (req: AuthRequest, res) => {
       .where(eq(users.id, user.id))
       .returning();
 
+    await db
+      .update(publicationComments)
+      .set({
+        authorName: updated.displayName,
+        authorAvatar: updated.avatarUrl,
+      })
+      .where(eq(publicationComments.userId, user.id));
+
+    broadcastRealtime('engagement', { action: 'profile-sync', userId: user.id });
     res.json({ user: updated, message: 'Perfil atualizado com sucesso.' });
   } catch (error) {
     console.error('Profile update failed:', error);
@@ -2477,11 +2586,21 @@ app.patch(
       }
 
       if (
-        (target.role === 'superadministrador' || nextRole === 'superadministrador') &&
-        req.dbUser!.role !== 'superadministrador'
+        target.email.toLowerCase() === INITIAL_ADMIN_EMAIL.toLowerCase() &&
+        nextRole !== 'superadministrador'
       ) {
         res.status(403).json({
-          error: 'Apenas Superadministradores podem atribuir ou alterar o nível Superadministrador.',
+          error: 'A conta principal de Superadministrador não pode perder privilégios administrativos.',
+        });
+        return;
+      }
+
+      if (
+        (nextRole === 'superadministrador' || nextRole === 'administrador') &&
+        target.email.toLowerCase() !== INITIAL_ADMIN_EMAIL.toLowerCase()
+      ) {
+        res.status(403).json({
+          error: `Apenas ${INITIAL_ADMIN_EMAIL} pode deter funções de Administrador / Superadministrador.`,
         });
         return;
       }
@@ -2582,6 +2701,7 @@ app.post(
         title: created.title,
         summary: created.description,
       });
+      broadcastRealtime('feed', { entityType: 'project', id: created.id });
       res.status(201).json({ project: created });
     } catch (error) {
       console.error('Create project error:', error);
@@ -2711,6 +2831,7 @@ app.post(
         title: created.title,
         summary: created.excerpt,
       });
+      broadcastRealtime('feed', { entityType: 'news', id: created.id });
       res.status(201).json({ article: created });
     } catch (error) {
       console.error('Create news error:', error);
@@ -2797,6 +2918,7 @@ app.post(
         actorEmail: req.dbUser!.email,
         actorRole: req.dbUser!.role,
       });
+      broadcastRealtime('feed', { entityType: 'event', id: created.id });
       res.status(201).json({ event: created });
     } catch (error) {
       console.error('Create event error:', error);
@@ -3012,6 +3134,7 @@ app.post(
         })
         .returning();
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'ADICIONAR_GALERIA', 'gallery', created.id, title);
+      broadcastRealtime('feed', { entityType: 'gallery', id: created.id });
       res.status(201).json({ item: created });
     } catch (error) {
       console.error('Add gallery item error:', error);
@@ -3029,6 +3152,7 @@ app.delete(
       const id = Number(req.params.id);
       await db.delete(gallery).where(eq(gallery.id, id));
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'REMOVER_GALERIA', 'gallery', id);
+      broadcastRealtime('feed', { entityType: 'gallery', id });
       res.json({ ok: true });
     } catch (error) {
       console.error('Delete gallery item error:', error);
@@ -3065,6 +3189,7 @@ app.post(
         })
         .returning();
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'CRIAR_ACTIVIDADE', 'activities', created.id, title);
+      broadcastRealtime('feed', { entityType: 'activity', id: created.id });
       res.status(201).json({ activity: created });
     } catch (error) {
       console.error('Create activity error:', error);
@@ -3460,6 +3585,7 @@ app.post(
         created.id,
         name,
       );
+      broadcastRealtime('feed', { entityType: 'supporting_company', id: created.id });
       res.status(201).json({ company: created });
     } catch (error) {
       console.error('Create supporting company error:', error);
@@ -3591,6 +3717,7 @@ app.post(
         created.id,
         fullName,
       );
+      broadcastRealtime('feed', { entityType: 'responsible_entity', id: created.id });
       res.status(201).json({ entity: created });
     } catch (error) {
       console.error('Create responsible entity error:', error);

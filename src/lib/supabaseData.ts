@@ -533,7 +533,7 @@ export async function toggleSupabaseStarLike(
   entityType: PublicationEntityType,
   entityId: number,
   userId: string,
-): Promise<{ ok: boolean; liked: boolean } | null> {
+): Promise<{ ok: boolean; liked: boolean; permanent?: boolean } | null> {
   const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
   if (!sb) return null;
 
@@ -548,15 +548,9 @@ export async function toggleSupabaseStarLike(
 
     if (selErr) return null;
 
+    // Stars are permanent once given and cannot be removed
     if (existing) {
-      const { error: delErr } = await sb
-        .from('publication_likes')
-        .delete()
-        .eq('entity_type', entityType)
-        .eq('entity_id', entityId)
-        .eq('user_id', userId);
-      if (delErr) return null;
-      return { ok: true, liked: false };
+      return { ok: true, liked: true, permanent: true };
     }
 
     const { error: insErr } = await sb.from('publication_likes').insert({
@@ -565,7 +559,7 @@ export async function toggleSupabaseStarLike(
       user_id: userId,
     });
     if (insErr) return null;
-    return { ok: true, liked: true };
+    return { ok: true, liked: true, permanent: true };
   } catch {
     return null;
   }
@@ -679,7 +673,7 @@ export async function fetchAllSupabaseEngagementMaps(currentUserId?: string | nu
       const s = ensure(String(row.entity_type), Number(row.entity_id));
       s.likesCount += 1;
       s.ratingsCount += 1;
-      s.totalStars += 1;
+      s.totalStars += 5;
       s.averageStars = 5;
       if (currentUserId && String(row.user_id) === String(currentUserId)) {
         s.userLiked = true;
@@ -818,29 +812,77 @@ export function getLocalFallbackEngagement(
   };
 }
 
+export function subscribeExpressRealtime(
+  onUpdate: (event: { topic?: string; entityType?: string; entityId?: number }) => void,
+): () => void {
+  if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    return () => {};
+  }
+  let closed = false;
+  let source: EventSource | null = null;
+  let reconnectTimer: number | null = null;
+
+  const connect = () => {
+    if (closed) return;
+    try {
+      source = new EventSource('./api/realtime/stream');
+      source.addEventListener('orera-update', (ev) => {
+        try {
+          const parsed = JSON.parse((ev as MessageEvent).data) as {
+            topic?: string;
+            entityType?: string;
+            entityId?: number;
+          };
+          onUpdate(parsed);
+        } catch {
+          onUpdate({});
+        }
+      });
+      source.onerror = () => {
+        source?.close();
+        source = null;
+        if (!closed && reconnectTimer === null) {
+          reconnectTimer = window.setTimeout(() => {
+            reconnectTimer = null;
+            connect();
+          }, 5000);
+        }
+      };
+    } catch {
+      // Static environment without SSE endpoint
+    }
+  };
+
+  connect();
+
+  return () => {
+    closed = true;
+    if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+    source?.close();
+  };
+}
+
 export function toggleLocalFallbackStarLike(
   entityType: PublicationEntityType,
   entityId: number,
   userId: string,
 ): { liked: boolean; summary: PublicationSummary } {
   const bucket = readLocalEng(entityType, entityId);
-  const exists = bucket.likesUserIds.includes(userId);
-  bucket.likesUserIds = exists
-    ? bucket.likesUserIds.filter((id) => id !== userId)
-    : [...bucket.likesUserIds, userId];
-  writeLocalEng(entityType, entityId, bucket);
-  const liked = !exists;
+  if (!bucket.likesUserIds.includes(userId)) {
+    bucket.likesUserIds = [...bucket.likesUserIds, userId];
+    writeLocalEng(entityType, entityId, bucket);
+  }
   return {
-    liked,
+    liked: true,
     summary: {
       likesCount: bucket.likesUserIds.length,
-      userLiked: liked,
+      userLiked: true,
       viewsCount: bucket.viewsCount,
       commentsCount: bucket.comments.length,
       averageStars: bucket.likesUserIds.length > 0 ? 5 : 0,
       ratingsCount: bucket.likesUserIds.length,
-      totalStars: bucket.likesUserIds.length,
-      userRating: liked ? 5 : null,
+      totalStars: bucket.likesUserIds.length * 5,
+      userRating: 5,
     },
   };
 }

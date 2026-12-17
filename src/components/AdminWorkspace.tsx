@@ -7,7 +7,10 @@ import {
   Bot,
   Building2,
   Calendar,
+  Camera,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   CreditCard,
   Download,
@@ -33,6 +36,7 @@ import {
   Star,
   Trash2,
   Upload,
+  User,
   UserCheck,
   Users,
   UsersRound,
@@ -40,6 +44,7 @@ import {
 } from 'lucide-react';
 import { authFetch, logOut } from '../lib/authClient';
 import { resolveAssetUrl } from '../lib/assets';
+import { subscribeExpressRealtime } from '../lib/supabaseData';
 import type {
   AiAuditLogItem,
   ChatGroupItem,
@@ -59,6 +64,7 @@ import type { WorkspaceArea } from './Header';
 type AdminTab =
   // DASHBOARD
   | 'overview'
+  | 'admin_profile'
   | 'kpis'
   | 'recent'
   // MONITORIZAÇÃO
@@ -303,6 +309,7 @@ interface AdminWorkspaceProps {
   publicData: PublicBootstrapData;
   onSelectArea: (area: WorkspaceArea) => void;
   onRefreshPublic: () => Promise<void>;
+  onSessionRefresh?: () => Promise<void>;
 }
 
 const ASSIGNABLE_RBAC_ROLES = [
@@ -311,7 +318,6 @@ const ASSIGNABLE_RBAC_ROLES = [
   'voluntario',
   'coordenador',
   'editor',
-  'administrador',
 ];
 
 const DEFAULT_SUPPORT_CONFIG: SupportConfig = {
@@ -336,9 +342,18 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   publicData,
   onSelectArea,
   onRefreshPublic,
+  onSessionRefresh,
 }) => {
   const isSuperAdmin = session.user.role === 'superadministrador';
   const [tab, setTab] = useState<AdminTab>('overview');
+  const [openGroupTitle, setOpenGroupTitle] = useState<string>('DASHBOARD');
+  const [nowTick, setNowTick] = useState<Date>(() => new Date());
+  const [adminProfileName, setAdminProfileName] = useState(session.user.displayName);
+  const [adminProfilePhone, setAdminProfilePhone] = useState(session.user.phone ?? '');
+  const [adminProfileProvince, setAdminProfileProvince] = useState(session.user.province ?? '');
+  const [adminProfileBio, setAdminProfileBio] = useState(session.user.bio ?? '');
+  const [adminProfileAvatar, setAdminProfileAvatar] = useState(session.user.avatarUrl ?? '');
+  const [adminProfileSaving, setAdminProfileSaving] = useState(false);
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [sosList, setSosList] = useState<SosRecord[]>([]);
   const [membersList, setMembersList] = useState<MemberAdminRow[]>([]);
@@ -528,6 +543,72 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   useEffect(() => {
     void loadAllAdmin();
   }, [tab]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowTick(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    setAdminProfileName(session.user.displayName);
+    setAdminProfilePhone(session.user.phone ?? '');
+    setAdminProfileProvince(session.user.province ?? '');
+    setAdminProfileBio(session.user.bio ?? '');
+    setAdminProfileAvatar(session.user.avatarUrl ?? '');
+  }, [
+    session.user.avatarUrl,
+    session.user.bio,
+    session.user.displayName,
+    session.user.phone,
+    session.user.province,
+  ]);
+
+  useEffect(() => {
+    const unsub = subscribeExpressRealtime(() => {
+      void loadAllAdmin();
+      void onRefreshPublic();
+    });
+    return () => unsub();
+  }, []);
+
+  const handleAdminAvatarSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageFile(file, 480, 480);
+      setAdminProfileAvatar(dataUrl);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao carregar foto de perfil.');
+    }
+  };
+
+  const handleSaveAdminProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminProfileSaving(true);
+    setErrorMsg(null);
+    try {
+      const res = await authFetch('./api/me/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          displayName: adminProfileName.trim(),
+          phone: adminProfilePhone.trim(),
+          province: adminProfileProvince.trim(),
+          bio: adminProfileBio.trim(),
+          avatarUrl: adminProfileAvatar || null,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setErrorMsg(json.error || 'Não foi possível guardar o perfil do administrador.');
+        return;
+      }
+      await Promise.all([onSessionRefresh?.() ?? Promise.resolve(), loadAllAdmin(), onRefreshPublic()]);
+      showSuccess('Perfil do administrador actualizado com sucesso.');
+    } finally {
+      setAdminProfileSaving(false);
+    }
+  };
 
   const pendingCandidates = useMemo(() => {
     return membersList
@@ -1092,6 +1173,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       groupTitle: 'DASHBOARD',
       items: [
         { id: 'overview', label: 'Visão geral', icon: <BarChart3 className="h-4 w-4" /> },
+        { id: 'admin_profile', label: 'Perfil do Administrador', icon: <User className="h-4 w-4" /> },
         { id: 'kpis', label: 'Indicadores', icon: <Activity className="h-4 w-4" /> },
         { id: 'recent', label: 'Actividade recente', icon: <Clock className="h-4 w-4" /> },
       ],
@@ -1190,21 +1272,77 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     );
   };
 
+  const formattedDate = nowTick.toLocaleDateString('pt-PT', {
+    weekday: 'short',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+  const formattedTime = nowTick.toLocaleTimeString('pt-PT', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+
+  const selectTabWithGroup = (nextTab: AdminTab) => {
+    setTab(nextTab);
+    const parent = sidebarGroups.find((g) => g.items.some((item) => item.id === nextTab));
+    if (parent) setOpenGroupTitle(parent.groupTitle);
+  };
+
   return (
     <div className="pt-[84px] min-h-screen bg-[#F5F4F8]">
-      {/* Top Admin Header */}
+      {/* Top Admin Header with Verified Admin Profile & Live Date/Time */}
       <div className="border-b border-stone-200 bg-white no-print">
-        <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
-          <div>
-            <p className="text-xs font-semibold text-[#5B21B6]">
-              Centro de Controlo ORERA · {session.user.email} · {isSuperAdmin ? 'SUPERADMINISTRADOR' : session.user.role.toUpperCase()}
-            </p>
-            <h1 className="text-lg font-bold text-stone-950">
-              Administração, Monitorização &amp; ORERA AI
-            </h1>
+        <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:px-6 lg:px-8">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => selectTabWithGroup('admin_profile')}
+              className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-[#5B21B6] bg-purple-100 text-sm font-bold text-[#4C1D95] shadow-xs hover:opacity-90"
+              title="Abrir Perfil do Administrador"
+            >
+              {session.user.avatarUrl ? (
+                <img
+                  src={session.user.avatarUrl}
+                  alt={session.user.displayName}
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <span>{session.user.displayName.slice(0, 2).toUpperCase()}</span>
+              )}
+            </button>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="truncate text-sm font-bold text-stone-950">
+                  {session.user.displayName}
+                </span>
+                <span className="rounded-full bg-[#4C1D95] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
+                  {isSuperAdmin ? 'Superadministrador Exclusivo' : session.user.role}
+                </span>
+              </div>
+              <p className="truncate text-xs text-stone-500">
+                {session.user.email}
+              </p>
+              <p className="mt-0.5 flex items-center gap-1.5 text-[11px] font-semibold text-[#5B21B6] tabular-nums">
+                <Clock className="h-3 w-3 shrink-0" />
+                <span>
+                  {formattedDate} · {formattedTime}
+                </span>
+              </p>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => selectTabWithGroup('admin_profile')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-purple-200 bg-purple-50 px-3 py-1.5 text-xs font-semibold text-[#4C1D95] hover:bg-purple-100"
+            >
+              <User className="h-3.5 w-3.5" />
+              Perfil do Adm
+            </button>
             <button
               type="button"
               onClick={() => onSelectArea('public')}
@@ -1248,42 +1386,80 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         )}
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          {/* Grouped 7-Section Sidebar */}
+          {/* Collapsible Categorized 7-Section Sidebar */}
           <aside className="lg:col-span-3 no-print">
-            <div className="rounded-2xl border border-purple-100 bg-white p-3 space-y-4 shadow-xs">
-              {sidebarGroups.map((grp) => (
-                <div key={grp.groupTitle}>
-                  <p className="px-2.5 pb-1.5 text-[10px] font-extrabold uppercase tracking-[0.14em] text-[#5B21B6]">
-                    {grp.groupTitle}
-                  </p>
-                  <div className="space-y-0.5">
-                    {grp.items.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setTab(item.id)}
-                        className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors ${
-                          tab === item.id
-                            ? 'bg-[#4C1D95] text-white'
-                            : 'text-stone-700 hover:bg-purple-50 hover:text-[#2E1065]'
-                        }`}
-                      >
-                        {item.icon}
-                        <span className="truncate">{item.label}</span>
-                        {item.badge !== undefined && item.badge > 0 && (
-                          <span
-                            className={`ml-auto rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
-                              tab === item.id ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            {item.badge}
+            <div className="rounded-2xl border border-purple-100 bg-white p-2.5 space-y-1.5 shadow-xs">
+              {sidebarGroups.map((grp) => {
+                const isGroupOpen = openGroupTitle === grp.groupTitle;
+                const groupBadges = grp.items.reduce((acc, it) => acc + (it.badge ?? 0), 0);
+                const hasActiveTab = grp.items.some((it) => it.id === tab);
+
+                return (
+                  <div
+                    key={grp.groupTitle}
+                    className={`rounded-xl border transition-colors ${
+                      isGroupOpen || hasActiveTab
+                        ? 'border-purple-200 bg-[#FAF7FF]/60'
+                        : 'border-transparent hover:bg-stone-50'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenGroupTitle((prev) => (prev === grp.groupTitle ? '' : grp.groupTitle))
+                      }
+                      className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left"
+                    >
+                      <span className="text-[11px] font-extrabold uppercase tracking-[0.12em] text-[#5B21B6]">
+                        {grp.groupTitle}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {groupBadges > 0 && (
+                          <span className="rounded-full bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-800 tabular-nums">
+                            {groupBadges}
                           </span>
                         )}
-                      </button>
-                    ))}
+                        {isGroupOpen ? (
+                          <ChevronDown className="h-4 w-4 text-[#5B21B6]" />
+                        ) : (
+                          <ChevronRight className="h-4 w-4 text-stone-400" />
+                        )}
+                      </div>
+                    </button>
+
+                    {isGroupOpen && (
+                      <div className="px-2 pb-2 space-y-0.5">
+                        {grp.items.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => selectTabWithGroup(item.id)}
+                            className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors ${
+                              tab === item.id
+                                ? 'bg-[#4C1D95] text-white'
+                                : 'text-stone-700 hover:bg-purple-100/60 hover:text-[#2E1065]'
+                            }`}
+                          >
+                            {item.icon}
+                            <span className="truncate">{item.label}</span>
+                            {item.badge !== undefined && item.badge > 0 && (
+                              <span
+                                className={`ml-auto rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                                  tab === item.id
+                                    ? 'bg-white/20 text-white'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {item.badge}
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </aside>
 
@@ -2674,6 +2850,128 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   Guardar Configurações Institucionais
                 </button>
               </form>
+            )}
+            {tab === 'admin_profile' && (
+              <div className="space-y-6">
+                <div className="rounded-2xl border border-purple-200 bg-white p-6 shadow-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-4 border-b border-purple-100 pb-5">
+                    <div className="flex items-center gap-4">
+                      <div className="relative flex h-20 w-20 items-center justify-center overflow-hidden rounded-full border-2 border-[#4C1D95] bg-purple-100 text-xl font-bold text-[#4C1D95]">
+                        {adminProfileAvatar ? (
+                          <img
+                            src={adminProfileAvatar}
+                            alt={adminProfileName}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <span>{adminProfileName.slice(0, 2).toUpperCase()}</span>
+                        )}
+                      </div>
+                      <div>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#4C1D95] px-3 py-0.5 text-[11px] font-bold uppercase tracking-wider text-white">
+                          <ShieldCheck className="h-3.5 w-3.5" />
+                          Superadministrador Exclusivo ORERA
+                        </span>
+                        <h2 className="mt-1.5 font-serif text-2xl font-bold text-stone-950">
+                          {session.user.displayName}
+                        </h2>
+                        <p className="text-xs text-stone-600">{session.user.email}</p>
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-purple-100 bg-[#FAF7FF] px-4 py-3 text-right">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#5B21B6]">
+                        Data e Hora em Tempo Real
+                      </p>
+                      <p className="mt-0.5 font-mono text-sm font-bold text-stone-950 tabular-nums">
+                        {formattedDate}
+                      </p>
+                      <p className="font-mono text-lg font-extrabold text-[#4C1D95] tabular-nums">
+                        {formattedTime}
+                      </p>
+                    </div>
+                  </div>
+
+                  <form onSubmit={handleSaveAdminProfile} className="mt-5 space-y-4">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-purple-200 bg-purple-50 px-3.5 py-2 text-xs font-semibold text-[#4C1D95] hover:bg-purple-100">
+                        <Camera className="h-4 w-4" />
+                        <span>Alterar Foto do Administrador</span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={handleAdminAvatarSelect}
+                          className="hidden"
+                        />
+                      </label>
+                      <span className="text-xs text-stone-500">
+                        Acesso reservado exclusivamente ao e-mail verificado oficiorachide2003@gmail.com.
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-stone-700 mb-1">
+                          Nome de Exibição
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={adminProfileName}
+                          onChange={(e) => setAdminProfileName(e.target.value)}
+                          className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-stone-700 mb-1">
+                          Telefone
+                        </label>
+                        <input
+                          type="text"
+                          value={adminProfilePhone}
+                          onChange={(e) => setAdminProfilePhone(e.target.value)}
+                          placeholder="+258 ..."
+                          className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-stone-700 mb-1">
+                          Província
+                        </label>
+                        <input
+                          type="text"
+                          value={adminProfileProvince}
+                          onChange={(e) => setAdminProfileProvince(e.target.value)}
+                          placeholder="Cidade / Província"
+                          className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1">
+                        Biografia / Nota Institucional
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={adminProfileBio}
+                        onChange={(e) => setAdminProfileBio(e.target.value)}
+                        placeholder="Função e nota institucional do administrador..."
+                        className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={adminProfileSaving}
+                      className="rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-white hover:bg-[#3B0764] disabled:opacity-60"
+                    >
+                      {adminProfileSaving ? 'A guardar...' : 'Guardar Perfil do Administrador'}
+                    </button>
+                  </form>
+                </div>
+              </div>
             )}
           </main>
         </div>

@@ -66,6 +66,8 @@ export interface PublicationComment {
   userId: number | string;
   authorName: string;
   authorAvatar: string | null;
+  authorRole?: string;
+  authorProvince?: string | null;
   content: string;
   status?: string;
   editedAt?: string | null;
@@ -102,6 +104,7 @@ export interface ProjectItem {
   imageUrl: string | null;
   partnerId: number | null;
   isDemo: boolean;
+  createdAt?: string;
   engagement?: PublicationSummary;
 }
 
@@ -115,6 +118,7 @@ export interface ActivityItem {
   participantsCount: number;
   status: string;
   isDemo: boolean;
+  createdAt?: string;
 }
 
 export interface NewsItem {
@@ -129,6 +133,7 @@ export interface NewsItem {
   publishedAt: string;
   status: string;
   isDemo: boolean;
+  createdAt?: string;
   engagement?: PublicationSummary;
 }
 
@@ -145,6 +150,7 @@ export interface EventItem {
   imageUrl: string | null;
   registeredCount?: number;
   isDemo: boolean;
+  createdAt?: string;
   engagement?: PublicationSummary;
 }
 
@@ -292,6 +298,7 @@ export interface GalleryItem {
   caption: string;
   hasConsent: boolean;
   isDemo: boolean;
+  createdAt?: string;
 }
 
 export interface HeroSlideItem {

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   Column,
   SQL,
@@ -6,6 +8,8 @@ import {
   is,
 } from 'drizzle-orm';
 import { PgDialect, type PgTable } from 'drizzle-orm/pg-core';
+
+const SNAPSHOT_FILE = path.resolve(process.cwd(), '.orera-db.json');
 
 type Row = Record<string, unknown>;
 type JoinContext = Record<string, Row | null>;
@@ -266,6 +270,65 @@ export function createMockDb(schema: Record<string, unknown>) {
   const { sqlToJs, tableSchemas } = buildColumnMaps(schema);
   const store = new Map<string, Row[]>();
   const sequences = new Map<string, number>();
+
+  const loadFromDisk = () => {
+    try {
+      if (!fs.existsSync(SNAPSHOT_FILE)) return;
+      const raw = fs.readFileSync(SNAPSHOT_FILE, 'utf8');
+      if (!raw.trim()) return;
+      const parsed = JSON.parse(raw) as {
+        tables?: Record<string, Row[]>;
+        sequences?: Record<string, number>;
+      };
+      if (parsed.sequences) {
+        for (const [k, v] of Object.entries(parsed.sequences)) {
+          if (typeof v === 'number') sequences.set(k, v);
+        }
+      }
+      if (parsed.tables) {
+        for (const [tableName, rows] of Object.entries(parsed.tables)) {
+          if (!Array.isArray(rows)) continue;
+          const table = tableSchemas.get(tableName);
+          const cols = table ? getTableColumns(table) : null;
+          const hydrated = rows.map((r) => {
+            const next = { ...r };
+            if (cols) {
+              for (const [jsKey, col] of Object.entries(cols)) {
+                if (col.dataType === 'date' && typeof next[jsKey] === 'string') {
+                  const dt = new Date(next[jsKey] as string);
+                  if (!Number.isNaN(dt.getTime())) next[jsKey] = dt;
+                }
+              }
+            }
+            return next;
+          });
+          store.set(tableName, hydrated);
+        }
+      }
+    } catch (err) {
+      console.warn('[ORERA] Could not load local DB snapshot:', err);
+    }
+  };
+
+  const persistToDisk = () => {
+    try {
+      const tablesObj: Record<string, Row[]> = {};
+      for (const [k, v] of store.entries()) {
+        tablesObj[k] = v;
+      }
+      const seqObj: Record<string, number> = {};
+      for (const [k, v] of sequences.entries()) {
+        seqObj[k] = v;
+      }
+      const tmp = `${SNAPSHOT_FILE}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ tables: tablesObj, sequences: seqObj }));
+      fs.renameSync(tmp, SNAPSHOT_FILE);
+    } catch (err) {
+      console.warn('[ORERA] Could not persist local DB snapshot:', err);
+    }
+  };
+
+  loadFromDisk();
 
   const getRows = (tableName: string): Row[] => {
     let rows = store.get(tableName);
@@ -548,6 +611,7 @@ export function createMockDb(schema: Record<string, unknown>) {
           results.push({ ...created });
         }
 
+        if (results.length > 0) persistToDisk();
         return results;
       };
 
@@ -598,6 +662,7 @@ export function createMockDb(schema: Record<string, unknown>) {
           }
         }
 
+        if (updatedRows.length > 0) persistToDisk();
         return updatedRows;
       };
 
@@ -642,6 +707,7 @@ export function createMockDb(schema: Record<string, unknown>) {
         }
 
         store.set(tableName, remaining);
+        if (deleted.length > 0) persistToDisk();
         return deleted;
       };
 

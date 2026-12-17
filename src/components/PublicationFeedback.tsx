@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Edit3, Lock, MessageSquare, Send, Star, Trash2, User, X } from 'lucide-react';
+import { Check, Edit3, Lock, MapPin, MessageSquare, Send, ShieldCheck, Star, Trash2, User, X } from 'lucide-react';
 import { authFetch } from '../lib/authClient';
 import {
   addLocalFallbackComment,
@@ -8,6 +8,7 @@ import {
   fetchSupabasePublicationFeedback,
   getLocalFallbackEngagement,
   postSupabaseComment,
+  subscribeExpressRealtime,
   subscribePublicationRealtime,
   toggleLocalFallbackStarLike,
   toggleSupabaseStarLike,
@@ -18,6 +19,25 @@ import type {
   PublicationSummary,
   SessionData,
 } from '../types/orera';
+
+function getRoleDisplayLabel(role?: string): string {
+  switch (role) {
+    case 'superadministrador':
+      return 'Superadministrador';
+    case 'administrador':
+      return 'Administrador';
+    case 'coordenador':
+      return 'Coordenador(a)';
+    case 'editor':
+      return 'Editor(a)';
+    case 'voluntario':
+      return 'Voluntário(a)';
+    case 'membro':
+      return 'Membro ORERA';
+    default:
+      return 'Comunidade ORERA';
+  }
+}
 
 const EMPTY_SUMMARY: PublicationSummary = {
   averageStars: 0,
@@ -67,34 +87,33 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
       return;
     }
     if (toggling) return;
+
+    const alreadyStarred = Boolean(localSummary.userLiked || localSummary.userRating);
+    // Stars are permanent once given — never delete or decrement
+    if (alreadyStarred && starValue === undefined) {
+      return;
+    }
+
     setToggling(true);
 
-    const targetRating = starValue ?? (localSummary.userLiked ? 0 : 5);
-    const isRemoval = targetRating === 0;
+    const targetRating = starValue ?? 5;
     const prevCount = localSummary.ratingsCount ?? localSummary.likesCount ?? 0;
     const prevTotal = localSummary.totalStars ?? prevCount * (localSummary.averageStars || 5);
     const hadRating = Boolean(localSummary.userRating);
 
-    let nextCount = prevCount;
-    let nextTotal = prevTotal;
-    if (isRemoval && hadRating) {
-      nextCount = Math.max(0, prevCount - 1);
-      nextTotal = Math.max(0, prevTotal - (localSummary.userRating ?? 5));
-    } else if (!isRemoval && hadRating) {
-      nextTotal = Math.max(0, prevTotal - (localSummary.userRating ?? 5) + targetRating);
-    } else if (!isRemoval) {
-      nextCount = prevCount + 1;
-      nextTotal = prevTotal + targetRating;
-    }
+    const nextCount = hadRating ? prevCount : prevCount + 1;
+    const nextTotal = hadRating
+      ? Math.max(0, prevTotal - (localSummary.userRating ?? 5) + targetRating)
+      : prevTotal + targetRating;
 
     const optimistic: PublicationSummary = {
       ...localSummary,
-      userLiked: !isRemoval,
+      userLiked: true,
       likesCount: nextCount,
       ratingsCount: nextCount,
       totalStars: nextTotal,
-      averageStars: nextCount > 0 ? Number((nextTotal / nextCount).toFixed(1)) : 0,
-      userRating: isRemoval ? null : targetRating,
+      averageStars: nextCount > 0 ? Number((nextTotal / nextCount).toFixed(1)) : 5,
+      userRating: targetRating,
     };
     setLocalSummary(optimistic);
     onSummaryChange?.(optimistic);
@@ -102,14 +121,11 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
     try {
       let synced = false;
 
-      // 1. Primary Express PostgreSQL persistence
+      // 1. Primary Express PostgreSQL / Persistent Snapshot backend
       try {
-        const endpoint = isRemoval
-          ? `./api/publications/${entityType}/${entityId}/like`
-          : `./api/publications/${entityType}/${entityId}/stars`;
-        const res = await authFetch(endpoint, {
+        const res = await authFetch(`./api/publications/${entityType}/${entityId}/stars`, {
           method: 'POST',
-          body: isRemoval ? undefined : JSON.stringify({ rating: targetRating }),
+          body: JSON.stringify({ rating: targetRating }),
         });
         const ct = res.headers.get('content-type') || '';
         if (res.ok && ct.includes('application/json')) {
@@ -124,19 +140,20 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
         // Static GitHub Pages fallback below
       }
 
-      if (!synced) {
-        const sbResult = await toggleSupabaseStarLike(entityType, entityId, session.user.uid);
-        if (sbResult?.ok) {
-          const refreshed = await fetchSupabasePublicationFeedback(
-            entityType,
-            entityId,
-            session.user.uid,
-          );
-          if (refreshed.summary) {
-            setLocalSummary(refreshed.summary);
-            onSummaryChange?.(refreshed.summary);
-            synced = true;
-          }
+      // Mirror permanently to Supabase too so cross-account / static sync stays consistent
+      const sbResult = await toggleSupabaseStarLike(entityType, entityId, session.user.uid).catch(
+        () => null,
+      );
+      if (!synced && sbResult?.ok) {
+        const refreshed = await fetchSupabasePublicationFeedback(
+          entityType,
+          entityId,
+          session.user.uid,
+        );
+        if (refreshed.summary) {
+          setLocalSummary(refreshed.summary);
+          onSummaryChange?.(refreshed.summary);
+          synced = true;
         }
       }
 
@@ -144,10 +161,11 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
         const localRes = toggleLocalFallbackStarLike(entityType, entityId, session.user.uid);
         const merged: PublicationSummary = {
           ...optimistic,
-          likesCount: localRes.summary.likesCount,
-          userLiked: localRes.summary.userLiked,
-          ratingsCount: localRes.summary.likesCount,
-          totalStars: localRes.summary.likesCount,
+          likesCount: Math.max(optimistic.likesCount, localRes.summary.likesCount),
+          userLiked: true,
+          ratingsCount: Math.max(optimistic.ratingsCount, localRes.summary.likesCount),
+          totalStars: Math.max(optimistic.totalStars, localRes.summary.likesCount * 5),
+          userRating: targetRating,
         };
         setLocalSummary(merged);
         onSummaryChange?.(merged);
@@ -176,13 +194,13 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
         title={
           session
             ? liked
-              ? `Sua avaliação: ${localSummary.userRating ?? 5}★ (clique para remover)`
-              : 'Avaliar com estrela'
-            : 'Entre com Google para avaliar com estrelas'
+              ? `Estrela registada permanentemente (${localSummary.userRating ?? 5}★)`
+              : 'Dar estrela permanente'
+            : 'Entre com Google para dar estrela'
         }
         className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition-all tabular-nums ${
           liked
-            ? 'border-amber-300 bg-amber-50 text-amber-900 shadow-2xs'
+            ? 'border-amber-300 bg-amber-50 text-amber-900 shadow-2xs cursor-default'
             : 'border-purple-200 bg-[#FAF7FF] text-[#2E1065] hover:border-amber-300 hover:bg-amber-50/70'
         }`}
       >
@@ -193,7 +211,7 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
           aria-hidden="true"
         />
         <span>
-          {ratingsCount > 0 ? `${averageStars.toFixed(1)} (${ratingsCount})` : '0'}
+          {ratingsCount > 0 ? `${ratingsCount} ★ (${averageStars.toFixed(1)})` : '0 ★'}
         </span>
       </button>
 
@@ -248,6 +266,7 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
   const [hoverStar, setHoverStar] = useState<number | null>(null);
   const [editingCommentId, setEditingCommentId] = useState<number | null>(null);
   const [editingText, setEditingText] = useState('');
+  const [selectedAuthorCommentId, setSelectedAuthorCommentId] = useState<number | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
@@ -314,10 +333,22 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
   useEffect(() => {
     setLoading(true);
     void loadFeedback();
-    const unsub = subscribePublicationRealtime(entityType, entityId, () => {
+    const unsubSb = subscribePublicationRealtime(entityType, entityId, () => {
       void loadFeedback();
     });
-    return () => unsub();
+    const unsubSse = subscribeExpressRealtime((evt) => {
+      if (
+        !evt.entityType ||
+        (evt.entityType === entityType && Number(evt.entityId) === entityId) ||
+        evt.topic === 'engagement'
+      ) {
+        void loadFeedback();
+      }
+    });
+    return () => {
+      unsubSb();
+      unsubSse();
+    };
   }, [entityType, entityId, loadFeedback]);
 
   const handleSelectStars = async (rating: number) => {
@@ -338,13 +369,21 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
         if (json.summary) {
           setSummary(json.summary);
           await onEngagementUpdated?.(json.summary);
-          setFeedbackMsg({ ok: true, text: `Avaliação de ${rating} estrela(s) guardada.` });
+          setFeedbackMsg({
+            ok: true,
+            text: `Avaliação permanente de ${rating} estrela(s) registada na sua conta.`,
+          });
+          void toggleSupabaseStarLike(entityType, entityId, session.user.uid).catch(() => null);
           return;
         }
       }
       const sbRes = await toggleSupabaseStarLike(entityType, entityId, session.user.uid);
       if (sbRes?.ok) {
         await loadFeedback();
+        setFeedbackMsg({
+          ok: true,
+          text: 'Estrela registada permanentemente na sua conta.',
+        });
       }
     } catch {
       setFeedbackMsg({ ok: false, text: 'Não foi possível guardar a avaliação em estrelas.' });
@@ -637,11 +676,18 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
               return (
                 <div
                   key={c.id}
-                  className="rounded-xl border border-purple-100 bg-white p-3 text-sm space-y-1.5"
+                  className="rounded-xl border border-purple-100 bg-white p-3 text-sm space-y-2"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <div className="h-7 w-7 rounded-full overflow-hidden bg-purple-100 flex items-center justify-center shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedAuthorCommentId((prev) => (prev === c.id ? null : c.id))
+                      }
+                      className="flex items-center gap-2.5 min-w-0 text-left group"
+                      title="Ver perfil da pessoa"
+                    >
+                      <div className="h-8 w-8 rounded-full overflow-hidden border border-purple-200 bg-purple-100 flex items-center justify-center shrink-0">
                         {c.authorAvatar ? (
                           <img
                             src={c.authorAvatar}
@@ -650,15 +696,27 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
                             className="h-full w-full object-cover"
                           />
                         ) : (
-                          <User className="h-3.5 w-3.5 text-[#5B21B6]" aria-hidden="true" />
+                          <span className="text-[11px] font-bold text-[#4C1D95]">
+                            {(c.authorName || 'O').slice(0, 2).toUpperCase()}
+                          </span>
                         )}
                       </div>
                       <div className="min-w-0">
-                        <p className="text-xs font-bold text-[#2E1065] truncate">{c.authorName}</p>
-                        <p className="text-[10px] text-stone-400">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="text-xs font-bold text-[#2E1065] group-hover:underline truncate">
+                            {c.authorName}
+                          </p>
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-purple-50 border border-purple-100 px-2 py-0.5 text-[10px] font-semibold text-[#5B21B6]">
+                            {c.authorRole === 'superadministrador' && (
+                              <ShieldCheck className="h-2.5 w-2.5 text-amber-600" aria-hidden="true" />
+                            )}
+                            {getRoleDisplayLabel(c.authorRole)}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-stone-400 tabular-nums">
                           {new Date(c.createdAt).toLocaleString('pt-PT', {
                             day: '2-digit',
-                            month: 'short',
+                            month: '2-digit',
                             year: 'numeric',
                             hour: '2-digit',
                             minute: '2-digit',
@@ -666,7 +724,7 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
                           {c.editedAt && ' · Editado'}
                         </p>
                       </div>
-                    </div>
+                    </button>
                     {canEditOrDelete && !isEditing && (
                       <div className="flex items-center gap-1 shrink-0">
                         <button
@@ -691,6 +749,35 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
                       </div>
                     )}
                   </div>
+
+                  {selectedAuthorCommentId === c.id && (
+                    <div className="ml-10 rounded-xl border border-purple-100 bg-[#FAF7FF] p-3 flex items-center gap-3">
+                      <div className="h-10 w-10 rounded-full overflow-hidden border border-purple-200 bg-white flex items-center justify-center shrink-0">
+                        {c.authorAvatar ? (
+                          <img
+                            src={c.authorAvatar}
+                            alt={c.authorName}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <User className="h-5 w-5 text-[#5B21B6]" aria-hidden="true" />
+                        )}
+                      </div>
+                      <div className="min-w-0 text-[11px]">
+                        <p className="font-bold text-[#2E1065] truncate">{c.authorName}</p>
+                        <p className="text-[#5B21B6] font-semibold">
+                          {getRoleDisplayLabel(c.authorRole)}
+                        </p>
+                        {c.authorProvince && (
+                          <p className="text-stone-500 flex items-center gap-1 mt-0.5">
+                            <MapPin className="h-3 w-3" aria-hidden="true" />
+                            <span>{c.authorProvince}</span>
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                   {isEditing ? (
                     <div className="pl-9 space-y-2">

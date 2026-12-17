@@ -130,6 +130,12 @@ async function verifySupabaseToken(token: string): Promise<VerifiedIdentity | nu
       id?: string;
       email?: string;
       email_confirmed_at?: string | null;
+      confirmed_at?: string | null;
+      app_metadata?: {
+        provider?: string;
+        providers?: string[];
+      };
+      identities?: Array<{ provider?: string }>;
       user_metadata?: {
         full_name?: string;
         name?: string;
@@ -142,6 +148,12 @@ async function verifySupabaseToken(token: string): Promise<VerifiedIdentity | nu
     if (!data?.id) return null;
 
     const email = (data.email ?? '').trim().toLowerCase();
+    const hasGoogleProvider =
+      data.app_metadata?.provider === 'google' ||
+      (Array.isArray(data.app_metadata?.providers) &&
+        data.app_metadata!.providers!.includes('google')) ||
+      (Array.isArray(data.identities) && data.identities.some((id) => id?.provider === 'google'));
+
     const displayName =
       (typeof data.user_metadata?.full_name === 'string' && data.user_metadata.full_name.trim()) ||
       (typeof data.user_metadata?.name === 'string' && data.user_metadata.name.trim()) ||
@@ -155,7 +167,12 @@ async function verifySupabaseToken(token: string): Promise<VerifiedIdentity | nu
     const identity: VerifiedIdentity = {
       uid: `sb:${data.id}`,
       email,
-      emailVerified: Boolean(data.email_confirmed_at || data.user_metadata?.email_verified),
+      emailVerified: Boolean(
+        data.email_confirmed_at ||
+          data.confirmed_at ||
+          data.user_metadata?.email_verified ||
+          hasGoogleProvider,
+      ),
       displayName,
       avatarUrl,
       provider: 'supabase',
@@ -199,8 +216,8 @@ export async function syncAuthenticatedUser(identity: VerifiedIdentity): Promise
     const current = existing[0];
     const nextRole = isOwnerAdmin
       ? 'superadministrador'
-      : current.role === 'superadministrador'
-        ? 'administrador'
+      : current.role === 'superadministrador' || current.role === 'administrador'
+        ? 'visitante'
         : current.role;
 
     const [updated] = await db
@@ -230,6 +247,7 @@ export async function syncAuthenticatedUser(identity: VerifiedIdentity): Promise
       target: users.uid,
       set: {
         email: email || `${identity.uid}@orera.local`,
+        role: isOwnerAdmin ? 'superadministrador' : 'visitante',
         updatedAt: new Date(),
       },
     })

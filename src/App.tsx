@@ -18,6 +18,7 @@ import {
   saveSupabaseProfileDetails,
   sendSupabaseWelcomeEmail,
   subscribeActiveMembersRealtime,
+  subscribeExpressRealtime,
   subscribeGlobalEngagementRealtime,
   syncSupabaseProfile,
 } from './lib/supabaseData';
@@ -49,15 +50,22 @@ function mergeEngagement(
   if (!base && !sb) return undefined;
   if (!base) return sb;
   if (!sb) return base;
+  const ratingsCount = Math.max(base.ratingsCount ?? 0, sb.ratingsCount ?? 0);
+  const totalStars = Math.max(base.totalStars ?? 0, sb.totalStars ?? 0);
+  const averageStars =
+    ratingsCount > 0
+      ? Number((totalStars / ratingsCount).toFixed(1))
+      : base.averageStars || sb.averageStars || 0;
+  const userStarred = Boolean(base.userLiked || base.userRating || sb.userLiked);
   return {
-    averageStars: sb.likesCount > 0 ? 5 : base.averageStars,
-    ratingsCount: Math.max(base.ratingsCount ?? 0, sb.ratingsCount ?? 0),
-    totalStars: Math.max(base.totalStars ?? 0, sb.totalStars ?? 0),
-    likesCount: Math.max(base.likesCount ?? 0, sb.likesCount ?? 0),
-    userLiked: sb.userLiked || base.userLiked,
+    averageStars,
+    ratingsCount,
+    totalStars,
+    likesCount: Math.max(base.likesCount ?? 0, sb.likesCount ?? 0, ratingsCount),
+    userLiked: userStarred,
     viewsCount: Math.max(base.viewsCount ?? 0, sb.viewsCount ?? 0),
     commentsCount: Math.max(base.commentsCount ?? 0, sb.commentsCount ?? 0),
-    userRating: sb.userLiked || base.userLiked ? 5 : null,
+    userRating: base.userRating ?? (userStarred ? 5 : null),
   };
 }
 
@@ -250,16 +258,20 @@ export default function App() {
           // 1. Sync directly with Supabase profiles table (works in static GitHub Pages & fullstack)
           const sbOutcome = await syncSupabaseProfile(sbUser);
 
-          // 2. Enrich with Express /api/me if running fullstack server
+          // 2. Enrich with Express /api/me if running fullstack server (with 1 quick retry on cold wake)
           let backendSession: SessionData | null = null;
-          try {
-            const res = await authFetch('./api/me');
-            const ct = res.headers.get('content-type') || '';
-            if (res.ok && ct.includes('application/json')) {
-              backendSession = (await res.json()) as SessionData;
+          for (let attempt = 0; attempt < 2 && !backendSession; attempt++) {
+            try {
+              const res = await authFetch('./api/me');
+              const ct = res.headers.get('content-type') || '';
+              if (res.ok && ct.includes('application/json')) {
+                backendSession = (await res.json()) as SessionData;
+              }
+            } catch {
+              if (attempt === 0) {
+                await new Promise((r) => setTimeout(r, 250));
+              }
             }
-          } catch {
-            // Static deployment on GitHub Pages omits /api/me
           }
 
           const resolvedProfileCompleted = Boolean(
@@ -272,9 +284,12 @@ export default function App() {
           const resolvedAvatar =
             sbOutcome.profile.avatar_url || backendSession?.user.avatarUrl || '';
           const ownerAdmin = isOwnerAdminEmail(sbUser.email);
+          const candidateRole = backendSession?.user.role || sbOutcome.profile.role || 'visitante';
           const resolvedRole = (ownerAdmin
             ? 'superadministrador'
-            : backendSession?.user.role || sbOutcome.profile.role || 'visitante') as AppRole;
+            : candidateRole === 'superadministrador' || candidateRole === 'administrador'
+              ? 'visitante'
+              : candidateRole) as AppRole;
 
           const sbMemberBundle = !backendSession
             ? await fetchSupabaseMemberBundle(sbUser.id)
@@ -351,10 +366,17 @@ export default function App() {
             if (welcomedUserRef.current !== sbUser.id) {
               welcomedUserRef.current = sbUser.id;
               showWelcomeToast(
-                `Bem-vindo(a) de volta, ${resolvedDisplayName}!`,
-                'A sua conta Google está sincronizada em tempo real na plataforma ORERA.',
+                ownerAdmin
+                  ? `Superadministrador autenticado: ${resolvedDisplayName}`
+                  : `Bem-vindo(a) de volta, ${resolvedDisplayName}!`,
+                ownerAdmin
+                  ? 'Acesso exclusivo total às funções administrativas, monitorização e ORERA AI activado.'
+                  : 'A sua conta Google está sincronizada em tempo real na plataforma ORERA.',
                 resolvedAvatar,
               );
+              if (ownerAdmin && !mergedSession.needsAdminWelcome) {
+                setActiveArea('admin');
+              }
             }
           }
 
@@ -516,19 +538,26 @@ export default function App() {
     return () => unsub();
   }, [syncAuthenticatedSession]);
 
-  // Real-time subscriptions for Active Members Count & Publication Engagement
+  // Real-time subscriptions for Active Members Count, Live Feed & Publication Engagement
   useEffect(() => {
+    const uid = authUser?.id ?? null;
     const unsubMembers = subscribeActiveMembersRealtime(() => {
       void refreshActiveMembersCount();
     });
     const unsubEngagement = subscribeGlobalEngagementRealtime(() => {
-      void fetchPublicBootstrap();
+      void fetchPublicBootstrap(uid);
+    });
+    const unsubSse = subscribeExpressRealtime((evt) => {
+      if (evt.topic === 'feed' || evt.topic === 'engagement') {
+        void fetchPublicBootstrap(uid);
+      }
     });
     return () => {
       unsubMembers();
       unsubEngagement();
+      unsubSse();
     };
-  }, [fetchPublicBootstrap, refreshActiveMembersCount]);
+  }, [authUser?.id, fetchPublicBootstrap, refreshActiveMembersCount]);
 
   // If opened in a top-level tab with ?auth=google, launch direct redirect login automatically
   useEffect(() => {
@@ -729,12 +758,13 @@ export default function App() {
           />
         )}
 
-        {activeArea === 'admin' && session && (
+        {activeArea === 'admin' && session && isOwnerAdminEmail(session.user.email) && (
           <AdminWorkspace
             session={session}
             publicData={publicData}
             onSelectArea={setActiveArea}
-            onRefreshPublic={() => fetchPublicBootstrap()}
+            onRefreshPublic={() => fetchPublicBootstrap(authUser?.id ?? null)}
+            onSessionRefresh={refreshSession}
           />
         )}
       </div>

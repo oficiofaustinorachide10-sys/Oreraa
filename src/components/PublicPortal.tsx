@@ -6,6 +6,8 @@ import {
   Building2,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  Clock,
   Eye,
   FileText,
   Gem,
@@ -14,6 +16,7 @@ import {
   HeartHandshake,
   Mail,
   MapPin,
+  MoreHorizontal,
   Phone,
   Scale,
   Search,
@@ -153,6 +156,140 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
 
   // Gallery filter
   const [galleryCategory, setGalleryCategory] = useState('Todas');
+
+  // Unified Real-Time Feed & collapsible categories (keeps Home feed clean)
+  type FeedCategory = 'all' | 'news' | 'project' | 'event' | 'activity' | 'companies' | 'entities';
+  const [feedCategory, setFeedCategory] = useState<FeedCategory>('all');
+  const [showMoreCategories, setShowMoreCategories] = useState(false);
+  const [openCardOptionsKey, setOpenCardOptionsKey] = useState<string | null>(null);
+  const [showQuickContact, setShowQuickContact] = useState(false);
+  const [feedNow, setFeedNow] = useState<Date>(() => new Date());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setFeedNow(new Date()), 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const formatFeedDateTime = useCallback((iso?: string | null, fallback?: string | null): string => {
+    if (iso) {
+      const parsed = new Date(iso);
+      if (!Number.isNaN(parsed.getTime())) {
+        return `${parsed.toLocaleDateString('pt-PT', {
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+        })} · ${parsed.toLocaleTimeString('pt-PT', {
+          hour: '2-digit',
+          minute: '2-digit',
+        })}`;
+      }
+    }
+    return fallback || 'Recente';
+  }, []);
+
+  const unifiedFeedItems = useMemo(() => {
+    type UnifiedItem = {
+      key: string;
+      kind: 'news' | 'project' | 'event' | 'activity';
+      label: string;
+      id: number;
+      title: string;
+      excerpt: string;
+      meta: string;
+      imageUrl?: string | null;
+      dateLabel: string;
+      sortMs: number;
+      news?: NewsItem;
+      project?: ProjectItem;
+      event?: EventItem;
+    };
+
+    const items: UnifiedItem[] = [];
+
+    for (const n of data.news) {
+      const ts = n.createdAt || n.publishedAt;
+      const ms = ts ? new Date(ts).getTime() : 0;
+      items.push({
+        key: `news:${n.id}`,
+        kind: 'news',
+        label: 'Notícia',
+        id: n.id,
+        title: n.title,
+        excerpt: n.excerpt,
+        meta: `${n.category}${n.isDemo ? ' · Demonstração' : ''}`,
+        imageUrl: n.coverImage,
+        dateLabel: formatFeedDateTime(n.createdAt, n.publishedAt),
+        sortMs: Number.isNaN(ms) ? 0 : ms,
+        news: n,
+      });
+    }
+
+    for (const p of data.projects) {
+      const ts = p.createdAt || p.startDate;
+      const ms = ts ? new Date(ts).getTime() : 0;
+      items.push({
+        key: `project:${p.id}`,
+        kind: 'project',
+        label: 'Projecto',
+        id: p.id,
+        title: p.title,
+        excerpt: p.description,
+        meta: `${p.category} · ${p.status} · ${p.location}`,
+        imageUrl: p.imageUrl,
+        dateLabel: formatFeedDateTime(p.createdAt, p.startDate),
+        sortMs: Number.isNaN(ms) ? 0 : ms,
+        project: p,
+      });
+    }
+
+    for (const ev of data.events) {
+      const ts = ev.createdAt || ev.eventDate;
+      const ms = ts ? new Date(ts).getTime() : 0;
+      items.push({
+        key: `event:${ev.id}`,
+        kind: 'event',
+        label: 'Evento',
+        id: ev.id,
+        title: ev.title,
+        excerpt: ev.description,
+        meta: `${ev.category} · ${ev.location} (${ev.eventDate} ${ev.eventTime})`,
+        imageUrl: ev.imageUrl,
+        dateLabel: formatFeedDateTime(ev.createdAt, `${ev.eventDate} · ${ev.eventTime}`),
+        sortMs: Number.isNaN(ms) ? 0 : ms,
+        event: ev,
+      });
+    }
+
+    for (const act of data.activities) {
+      const ts = act.createdAt || act.activityDate;
+      const ms = ts ? new Date(ts).getTime() : 0;
+      items.push({
+        key: `activity:${act.id}`,
+        kind: 'activity',
+        label: 'Actividade',
+        id: act.id,
+        title: act.title,
+        excerpt: act.description,
+        meta: `${act.location} · ${act.participantsCount} participantes`,
+        imageUrl: null,
+        dateLabel: formatFeedDateTime(act.createdAt, act.activityDate),
+        sortMs: Number.isNaN(ms) ? 0 : ms,
+      });
+    }
+
+    items.sort((a, b) => {
+      if (b.sortMs !== a.sortMs) return b.sortMs - a.sortMs;
+      return b.id - a.id;
+    });
+
+    return items;
+  }, [data.activities, data.events, data.news, data.projects, formatFeedDateTime]);
+
+  const visibleFeedItems = useMemo(() => {
+    if (feedCategory === 'all') return unifiedFeedItems.slice(0, 8);
+    if (feedCategory === 'companies' || feedCategory === 'entities') return [];
+    return unifiedFeedItems.filter((item) => item.kind === feedCategory);
+  }, [feedCategory, unifiedFeedItems]);
 
   const getSummary = useCallback(
     (entityType: PublicationEntityType, entityId: number, base?: PublicationSummary): PublicationSummary => {
@@ -860,519 +997,546 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
             </section>
           )}
 
-          {/* Featured Projects & Recent Activities */}
-          <section className="border-b border-purple-100 bg-white py-14 sm:py-16">
+          {/* UNIFIED CHRONOLOGICAL REAL-TIME FEED WITH COLLAPSIBLE CATEGORIES */}
+          <section className="border-b border-purple-100 bg-white py-12 sm:py-16">
             <div className="mx-auto max-w-[1380px] px-4 sm:px-6 lg:px-8">
-              <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+              <div className="flex flex-col gap-4 border-b border-purple-100 pb-6 md:flex-row md:items-end md:justify-between">
                 <div>
-                  <span className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#5B21B6]">
-                    Acção no Terreno
-                  </span>
-                  <h2 className="mt-1 font-serif text-2xl font-bold text-[#2E1065] sm:text-3xl">
-                    Projectos em Destaque
+                  <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-bold text-emerald-800">
+                    <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+                    <span>Actualizações em Tempo Real</span>
+                  </div>
+                  <h2 className="mt-2 font-serif text-2xl font-bold text-[#2E1065] sm:text-3xl">
+                    Feed em Tempo Real da ORERA
                   </h2>
+                  <p className="mt-1 text-sm text-stone-600">
+                    Todas as novas notícias, projectos, eventos e actividades aparecem aqui por ordem cronológica, organizados por categorias.
+                  </p>
                 </div>
+
+                <div className="flex items-center gap-2 self-start md:self-auto rounded-xl border border-purple-100 bg-[#FAF7FF] px-3.5 py-2 text-xs font-semibold text-[#4C1D95] tabular-nums">
+                  <Clock className="h-4 w-4 text-[#5B21B6]" aria-hidden="true" />
+                  <span>
+                    {feedNow.toLocaleDateString('pt-PT', {
+                      day: '2-digit',
+                      month: '2-digit',
+                      year: 'numeric',
+                    })}{' '}
+                    ·{' '}
+                    {feedNow.toLocaleTimeString('pt-PT', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                </div>
+              </div>
+
+              {/* Clean Category Selector + Hidden Secondary Categories Drawer */}
+              <div className="mt-6 flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    { id: 'all', label: 'Tudo (Recentes)' },
+                    { id: 'news', label: 'Notícias' },
+                    { id: 'project', label: 'Projectos' },
+                    { id: 'event', label: 'Eventos' },
+                  ] as Array<{ id: FeedCategory; label: string }>
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => {
+                      setFeedCategory(cat.id);
+                      setShowMoreCategories(false);
+                    }}
+                    className={`rounded-full px-4 py-2 text-xs font-bold transition-colors ${
+                      feedCategory === cat.id
+                        ? 'bg-[#4C1D95] text-white shadow-xs'
+                        : 'border border-purple-200 bg-white text-[#2E1065] hover:bg-purple-50'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+
                 <button
                   type="button"
-                  onClick={() => {
-                    onNavigate('projects');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-purple-200 px-4 py-2 text-xs font-bold text-[#4C1D95] hover:bg-purple-50 transition-colors whitespace-nowrap shrink-0"
+                  onClick={() => setShowMoreCategories((prev) => !prev)}
+                  aria-expanded={showMoreCategories}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold transition-colors ${
+                    showMoreCategories ||
+                    feedCategory === 'activity' ||
+                    feedCategory === 'companies' ||
+                    feedCategory === 'entities'
+                      ? 'bg-[#2E1065] text-white'
+                      : 'border border-purple-200 bg-[#FAF7FF] text-[#4C1D95] hover:bg-purple-100'
+                  }`}
                 >
-                  Ver todos os projectos →
+                  <span>Mais Categorias</span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform ${showMoreCategories ? 'rotate-180' : ''}`}
+                    aria-hidden="true"
+                  />
                 </button>
               </div>
 
-              <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-3">
-                {data.projects.slice(0, 3).map((proj) => {
-                  const summary = getSummary('project', proj.id, proj.engagement);
-                  const commentsOpen = expandedCardCommentsKey === `project:${proj.id}`;
-                  return (
-                    <article
-                      key={proj.id}
-                      className="flex flex-col overflow-hidden rounded-2xl border border-purple-100 bg-white shadow-[0_10px_28px_-14px_rgba(76,29,149,0.18)]"
-                    >
-                      <div className="aspect-[4/3] w-full overflow-hidden bg-purple-50">
-                        <InteractivePhoto
-                          src={proj.imageUrl || ''}
-                          alt={proj.title}
-                          caption={`${proj.category} · ${proj.location}`}
-                          fallbackTitle={proj.title}
-                          onOpenLightbox={setLightboxImage}
-                        />
-                      </div>
-                      <div className="flex flex-1 flex-col justify-between p-5 space-y-4">
-                        <div>
-                          <p className="text-xs font-semibold text-[#5B21B6]">
-                            {proj.category} · {proj.status}
-                            {proj.isDemo ? ' · Demonstração' : ''}
-                          </p>
-                          <h3 className="mt-2 font-serif text-lg font-bold text-[#2E1065] leading-snug">
-                            {proj.title}
-                          </h3>
-                          <p className="mt-2 text-sm text-stone-600 line-clamp-3">
-                            {proj.description}
-                          </p>
-                        </div>
-
-                        <div className="space-y-3 pt-3 border-t border-purple-50">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <PublicationActionBar
-                              entityType="project"
-                              entityId={proj.id}
-                              summary={summary}
-                              session={session}
-                              commentsExpanded={commentsOpen}
-                              onRequireAuth={onOpenAuth}
-                              onToggleComments={() =>
-                                toggleCardComments('project', proj.id, proj.engagement)
-                              }
-                              onSummaryChange={(next) =>
-                                handleSummaryChange('project', proj.id, next)
-                              }
-                            />
-                            <div className="flex items-center gap-2">
-                              <ShareMenu
-                                entityType="project"
-                                entityId={proj.id}
-                                title={proj.title}
-                                summary={proj.description}
-                                compact
-                              />
-                              <button
-                                type="button"
-                                onClick={() => openProjectModal(proj)}
-                                className="inline-flex items-center gap-1 text-xs font-bold text-[#5B21B6] hover:underline"
-                              >
-                                Detalhes
-                                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                              </button>
-                            </div>
-                          </div>
-
-                          {commentsOpen && (
-                            <div className="rounded-xl border border-purple-100 bg-[#FAF7FF]/80 p-3.5">
-                              <PublicationFeedbackPanel
-                                entityType="project"
-                                entityId={proj.id}
-                                initialSummary={summary}
-                                session={session}
-                                compact
-                                showActionBar={false}
-                                onRequireAuth={onOpenAuth}
-                                onEngagementUpdated={(next) => {
-                                  if (next) handleSummaryChange('project', proj.id, next);
-                                }}
-                              />
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-
-              {/* Recent Activities */}
-              {data.activities.length > 0 && (
-                <div className="mt-12 border-t border-purple-100 pt-10">
-                  <h3 className="font-serif text-xl font-bold text-[#2E1065]">
-                    Actividades Recentes
-                  </h3>
-                  <div className="mt-4 divide-y divide-purple-100 rounded-2xl border border-purple-100 bg-[#FAF7FF]/50">
-                    {data.activities.slice(0, 4).map((act) => (
-                      <div
-                        key={act.id}
-                        className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 px-5 py-4"
-                      >
-                        <div>
-                          <p className="text-sm font-bold text-[#2E1065]">{act.title}</p>
-                          <p className="text-xs text-stone-600 mt-0.5">{act.description}</p>
-                        </div>
-                        <div className="text-xs font-medium text-[#5B21B6] whitespace-nowrap shrink-0 tabular-nums">
-                          {act.activityDate} · {act.location} · {act.participantsCount} participantes
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+              {/* Collapsed Secondary Categories Menu (only visible when clicked) */}
+              {showMoreCategories && (
+                <div className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl border border-purple-100 bg-[#FAF7FF] p-3">
+                  <span className="px-2 text-[11px] font-bold uppercase tracking-wider text-[#5B21B6]">
+                    Opções Adicionais:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFeedCategory('activity');
+                      setShowMoreCategories(false);
+                    }}
+                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold ${
+                      feedCategory === 'activity'
+                        ? 'bg-[#4C1D95] text-white'
+                        : 'border border-purple-200 bg-white text-[#2E1065] hover:bg-purple-50'
+                    }`}
+                  >
+                    Actividades
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFeedCategory('companies');
+                      setShowMoreCategories(false);
+                    }}
+                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold ${
+                      feedCategory === 'companies'
+                        ? 'bg-[#4C1D95] text-white'
+                        : 'border border-purple-200 bg-white text-[#2E1065] hover:bg-purple-50'
+                    }`}
+                  >
+                    Empresas que Apoiam ({(data.supportingCompanies ?? []).length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFeedCategory('entities');
+                      setShowMoreCategories(false);
+                    }}
+                    className={`rounded-full px-3.5 py-1.5 text-xs font-semibold ${
+                      feedCategory === 'entities'
+                        ? 'bg-[#4C1D95] text-white'
+                        : 'border border-purple-200 bg-white text-[#2E1065] hover:bg-purple-50'
+                    }`}
+                  >
+                    Entidades Responsáveis ({(data.responsibleEntities ?? []).length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onNavigate('support');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full border border-purple-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#5B21B6] hover:bg-purple-50"
+                  >
+                    <HeartHandshake className="h-3.5 w-3.5" aria-hidden="true" />
+                    Apoiar a ORERA
+                  </button>
                 </div>
               )}
-            </div>
-          </section>
 
-          {/* Recent News & Approved Partners */}
-          <section className="border-b border-purple-100 bg-[#FAF7FF]/70 py-14 sm:py-16">
-            <div className="mx-auto max-w-[1380px] px-4 sm:px-6 lg:px-8">
-              <div className="grid grid-cols-1 gap-12 lg:grid-cols-12">
-                {/* Recent News */}
-                <div className="lg:col-span-7">
-                  <div className="flex items-end justify-between gap-4">
-                    <h2 className="font-serif text-2xl font-bold text-[#2E1065]">
-                      Notícias Recentes
-                    </h2>
+              {/* Category View: Supporting Companies (on-demand, keeps feed clean) */}
+              {feedCategory === 'companies' && (
+                <div className="mt-8 rounded-2xl border border-purple-100 bg-[#FAF7FF]/50 p-6">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <h3 className="font-serif text-xl font-bold text-[#2E1065]">
+                      Empresas que Apoiam a ORERA
+                    </h3>
                     <button
                       type="button"
                       onClick={() => {
-                        onNavigate('news');
+                        onNavigate('companies');
                         window.scrollTo({ top: 0, behavior: 'smooth' });
                       }}
                       className="text-xs font-bold text-[#5B21B6] hover:underline"
                     >
-                      Arquivo de notícias →
+                      Ver página completa →
                     </button>
                   </div>
-                  <div className="mt-6 space-y-5">
-                    {data.news.slice(0, 3).map((item) => {
-                      const summary = getSummary('news', item.id, item.engagement);
-                      const commentsOpen = expandedCardCommentsKey === `news:${item.id}`;
+                  {(data.supportingCompanies ?? []).length === 0 ? (
+                    <p className="mt-4 text-sm text-stone-500">
+                      Nenhuma empresa apoiante publicada pela administração de momento.
+                    </p>
+                  ) : (
+                    <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                      {(data.supportingCompanies ?? []).map((company) => (
+                        <div
+                          key={company.id}
+                          className="flex items-center gap-3 rounded-xl border border-purple-100 bg-white p-4"
+                        >
+                          {company.logoUrl ? (
+                            <img
+                              src={resolveAssetUrl(company.logoUrl)}
+                              alt={company.name}
+                              className="h-11 w-11 rounded-lg border border-purple-100 object-contain bg-white p-1 shrink-0"
+                            />
+                          ) : (
+                            <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-purple-50 text-[#5B21B6] shrink-0">
+                              <Building2 className="h-5 w-5" aria-hidden="true" />
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="text-sm font-bold text-[#2E1065] truncate">{company.name}</p>
+                            <p className="text-xs text-stone-500 truncate">{company.supportType}</p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Category View: Responsible Entities (on-demand, keeps feed clean) */}
+              {feedCategory === 'entities' && (
+                <div className="mt-8 rounded-2xl border border-purple-100 bg-[#FAF7FF]/50 p-6">
+                  <h3 className="font-serif text-xl font-bold text-[#2E1065]">
+                    Entidades Responsáveis
+                  </h3>
+                  {(data.responsibleEntities ?? []).length === 0 ? (
+                    <p className="mt-4 text-sm text-stone-500">
+                      Nenhuma entidade responsável publicada pela administração de momento.
+                    </p>
+                  ) : (
+                    <div className="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
+                      {(data.responsibleEntities ?? []).map((ent) => (
+                        <button
+                          key={ent.id}
+                          type="button"
+                          onClick={() => setSelectedEntity(ent)}
+                          className="group text-left rounded-2xl border border-purple-100 bg-white p-4 hover:border-[#7C3AED] transition-all shadow-xs"
+                        >
+                          <div className="flex items-center gap-3">
+                            <div className="h-12 w-12 overflow-hidden rounded-full border-2 border-purple-200 bg-purple-100 flex items-center justify-center shrink-0">
+                              {ent.photoUrl ? (
+                                <img
+                                  src={resolveAssetUrl(ent.photoUrl)}
+                                  alt={ent.fullName}
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <User className="h-5 w-5 text-[#5B21B6]" aria-hidden="true" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-[#5B21B6] truncate">{ent.roleTitle}</p>
+                              <h4 className="font-serif text-sm font-bold text-[#2E1065] truncate">
+                                {ent.fullName}
+                              </h4>
+                            </div>
+                          </div>
+                          <span className="mt-3 inline-block text-xs font-bold text-[#4C1D95] group-hover:underline">
+                            Ler biografia →
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Chronological Feed Cards */}
+              {feedCategory !== 'companies' && feedCategory !== 'entities' && (
+                <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-2">
+                  {visibleFeedItems.length === 0 ? (
+                    <div className="col-span-full rounded-2xl border border-purple-100 bg-[#FAF7FF]/50 p-10 text-center text-sm text-stone-500">
+                      Nenhuma publicação encontrada nesta categoria de momento.
+                    </div>
+                  ) : (
+                    visibleFeedItems.map((item) => {
+                      const isRateable = item.kind === 'news' || item.kind === 'project' || item.kind === 'event';
+                      const entityType = item.kind === 'news' || item.kind === 'project' || item.kind === 'event' ? item.kind : null;
+                      const baseEngagement =
+                        item.news?.engagement ?? item.project?.engagement ?? item.event?.engagement;
+                      const summary = entityType
+                        ? getSummary(entityType, item.id, baseEngagement)
+                        : undefined;
+                      const commentsOpen = expandedCardCommentsKey === item.key;
+                      const optionsOpen = openCardOptionsKey === item.key;
+
                       return (
                         <article
-                          key={item.id}
-                          className="rounded-2xl border border-purple-100 bg-white p-4 shadow-xs space-y-3"
+                          key={item.key}
+                          className="flex flex-col justify-between overflow-hidden rounded-2xl border border-purple-100 bg-white shadow-[0_8px_24px_-14px_rgba(76,29,149,0.16)]"
                         >
-                          <div className="flex flex-col sm:flex-row gap-4">
-                            <div className="sm:w-44 aspect-[4/3] shrink-0 overflow-hidden rounded-xl bg-purple-50">
-                              <InteractivePhoto
-                                src={item.coverImage || ''}
-                                alt={item.title}
-                                caption={`${item.category} · ${item.publishedAt}`}
-                                fallbackTitle={item.title}
-                                onOpenLightbox={setLightboxImage}
-                              />
-                            </div>
-                            <div className="flex flex-1 flex-col justify-between gap-3">
-                              <div>
-                                <p className="text-xs font-semibold text-[#5B21B6]">
-                                  {item.category} · {item.publishedAt}
-                                  {item.isDemo ? ' · Demonstração' : ''}
-                                </p>
-                                <h3 className="mt-1 font-serif text-base font-bold text-[#2E1065]">
-                                  {item.title}
-                                </h3>
-                                <p className="mt-1.5 text-sm text-stone-600 line-clamp-2">
-                                  {item.excerpt}
-                                </p>
+                          <div>
+                            {item.imageUrl && (
+                              <div className="aspect-[16/9] w-full overflow-hidden bg-purple-50">
+                                <InteractivePhoto
+                                  src={item.imageUrl}
+                                  alt={item.title}
+                                  caption={`${item.label} · ${item.dateLabel}`}
+                                  fallbackTitle={item.title}
+                                  onOpenLightbox={setLightboxImage}
+                                />
                               </div>
-                              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-purple-50">
+                            )}
+
+                            <div className="p-5 space-y-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                <span className="rounded-full bg-purple-100/80 px-2.5 py-0.5 font-bold text-[#4C1D95]">
+                                  {item.label}
+                                </span>
+                                <span className="inline-flex items-center gap-1 font-medium text-stone-500 tabular-nums">
+                                  <Clock className="h-3 w-3 text-[#5B21B6]" aria-hidden="true" />
+                                  {item.dateLabel}
+                                </span>
+                              </div>
+
+                              <h3 className="font-serif text-lg font-bold text-[#2E1065] leading-snug">
+                                {item.title}
+                              </h3>
+                              <p className="text-xs font-medium text-[#5B21B6]">{item.meta}</p>
+                              <p className="text-sm text-stone-600 line-clamp-2">{item.excerpt}</p>
+                            </div>
+                          </div>
+
+                          <div className="px-5 pb-5 pt-3 border-t border-purple-50 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              {isRateable && entityType && summary ? (
                                 <PublicationActionBar
-                                  entityType="news"
+                                  entityType={entityType}
                                   entityId={item.id}
                                   summary={summary}
                                   session={session}
                                   commentsExpanded={commentsOpen}
                                   onRequireAuth={onOpenAuth}
                                   onToggleComments={() =>
-                                    toggleCardComments('news', item.id, item.engagement)
+                                    toggleCardComments(entityType, item.id, baseEngagement)
                                   }
                                   onSummaryChange={(next) =>
-                                    handleSummaryChange('news', item.id, next)
+                                    handleSummaryChange(entityType, item.id, next)
                                   }
                                 />
-                                <div className="flex items-center gap-2">
+                              ) : (
+                                <span className="text-xs font-semibold text-[#5B21B6]">
+                                  Registo de Actividade Comunitária
+                                </span>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setOpenCardOptionsKey((prev) => (prev === item.key ? null : item.key))
+                                }
+                                aria-expanded={optionsOpen}
+                                className="inline-flex items-center gap-1 rounded-full border border-purple-200 bg-white px-3 py-1.5 text-xs font-bold text-[#4C1D95] hover:bg-purple-50"
+                              >
+                                <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Opções</span>
+                              </button>
+                            </div>
+
+                            {optionsOpen && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-purple-100 bg-[#FAF7FF] px-3 py-2.5">
+                                {entityType && (
                                   <ShareMenu
-                                    entityType="news"
+                                    entityType={entityType}
                                     entityId={item.id}
                                     title={item.title}
                                     summary={item.excerpt}
                                     compact
                                   />
-                                  <button
-                                    type="button"
-                                    onClick={() => openArticleModal(item)}
-                                    className="text-xs font-bold text-[#5B21B6] hover:underline"
-                                  >
-                                    Ler artigo completo →
-                                  </button>
+                                )}
+                                <div className="flex flex-wrap items-center gap-2 ml-auto">
+                                  {item.news && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openArticleModal(item.news!)}
+                                      className="rounded-lg bg-[#4C1D95] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#3B0764]"
+                                    >
+                                      Ler artigo completo →
+                                    </button>
+                                  )}
+                                  {item.project && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openProjectModal(item.project!)}
+                                      className="rounded-lg bg-[#4C1D95] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#3B0764]"
+                                    >
+                                      Ver detalhes do projecto →
+                                    </button>
+                                  )}
+                                  {item.event && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => openEventModal(item.event!)}
+                                        className="rounded-lg border border-purple-200 bg-white px-3 py-1.5 text-xs font-bold text-[#4C1D95] hover:bg-purple-50"
+                                      >
+                                        Ver evento
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setRegisteringEvent(item.event!);
+                                          setRegStatus(null);
+                                        }}
+                                        className="rounded-lg bg-[#4C1D95] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#3B0764]"
+                                      >
+                                        Inscrever-se
+                                      </button>
+                                    </>
+                                  )}
                                 </div>
                               </div>
-                            </div>
-                          </div>
+                            )}
 
-                          {commentsOpen && (
-                            <div className="rounded-xl border border-purple-100 bg-[#FAF7FF]/80 p-3.5">
-                              <PublicationFeedbackPanel
-                                entityType="news"
-                                entityId={item.id}
-                                initialSummary={summary}
-                                session={session}
-                                compact
-                                showActionBar={false}
-                                onRequireAuth={onOpenAuth}
-                                onEngagementUpdated={(next) => {
-                                  if (next) handleSummaryChange('news', item.id, next);
-                                }}
-                              />
-                            </div>
-                          )}
-                        </article>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Supporting Companies + Quick Help Banner */}
-                <div className="lg:col-span-5 space-y-6">
-                  <div className="rounded-2xl border border-purple-100 bg-white p-6 shadow-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <h2 className="font-serif text-xl font-bold text-[#2E1065]">
-                        Empresas que Apoiam a ORERA
-                      </h2>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onNavigate('companies');
-                          window.scrollTo({ top: 0, behavior: 'smooth' });
-                        }}
-                        className="text-xs font-bold text-[#5B21B6] hover:underline shrink-0"
-                      >
-                        Ver todas
-                      </button>
-                    </div>
-                    <div className="mt-4 divide-y divide-purple-100">
-                      {(data.supportingCompanies ?? []).length === 0 ? (
-                        <div className="py-4 space-y-2">
-                          <p className="text-sm text-stone-500">
-                            Espaço reservado a empresas e instituições apoiantes registadas pela administração.
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onNavigate('support');
-                              window.scrollTo({ top: 0, behavior: 'smooth' });
-                            }}
-                            className="inline-flex items-center gap-1.5 text-xs font-bold text-[#5B21B6] hover:underline"
-                          >
-                            <HeartHandshake className="h-3.5 w-3.5" aria-hidden="true" />
-                            Saber como apoiar a ORERA →
-                          </button>
-                        </div>
-                      ) : (
-                        (data.supportingCompanies ?? []).slice(0, 4).map((company) => (
-                          <div key={company.id} className="py-3.5 flex items-center gap-3">
-                            {company.logoUrl ? (
-                              <img
-                                src={resolveAssetUrl(company.logoUrl)}
-                                alt={company.name}
-                                className="h-10 w-10 rounded-lg border border-purple-100 object-contain bg-white p-1 shrink-0"
-                              />
-                            ) : (
-                              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-purple-50 text-[#5B21B6] shrink-0">
-                                <Building2 className="h-5 w-5" aria-hidden="true" />
+                            {commentsOpen && entityType && summary && (
+                              <div className="rounded-xl border border-purple-100 bg-[#FAF7FF]/80 p-3.5">
+                                <PublicationFeedbackPanel
+                                  entityType={entityType}
+                                  entityId={item.id}
+                                  initialSummary={summary}
+                                  session={session}
+                                  compact
+                                  showActionBar={false}
+                                  onRequireAuth={onOpenAuth}
+                                  onEngagementUpdated={(next) => {
+                                    if (next) handleSummaryChange(entityType, item.id, next);
+                                  }}
+                                />
                               </div>
                             )}
-                            <div className="min-w-0">
-                              <p className="text-sm font-bold text-[#2E1065] truncate">
-                                {company.name}
-                              </p>
-                              <p className="text-xs text-stone-500 truncate">{company.supportType}</p>
-                            </div>
                           </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Confidential Emergency Support Card */}
-                  <div className="rounded-2xl bg-gradient-to-br from-[#4C1D95] via-[#5B21B6] to-[#3B0764] p-6 text-white shadow-lg">
-                    <h3 className="font-serif text-xl font-bold">
-                      Precisa de Ajuda ou Quer Denunciar Violência?
-                    </h3>
-                    <p className="mt-2.5 text-sm leading-relaxed text-purple-100">
-                      Não precisa de se cadastrar. Clique no botão abaixo, conte o que está a
-                      acontecer e deixe o seu número de telemóvel. A nossa equipa entra em contacto
-                      consigo com máxima discrição.
-                    </p>
-                    <div className="mt-5 flex flex-wrap gap-3">
-                      <button
-                        type="button"
-                        onClick={onOpenSOS}
-                        className="inline-flex items-center gap-2 rounded-full bg-red-600 px-5 py-2.5 text-xs font-bold text-white shadow hover:bg-red-700 transition-colors"
-                      >
-                        <ShieldAlert className="h-4 w-4" aria-hidden="true" />
-                        Pedir Socorro Agora
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onNavigate('support');
-                          window.scrollTo({ top: 0, behavior: 'smooth' });
-                        }}
-                        className="rounded-full border border-white/50 px-5 py-2.5 text-xs font-bold text-white hover:bg-white/10 transition-colors"
-                      >
-                        Apoiar a ORERA
-                      </button>
-                    </div>
-                  </div>
+                        </article>
+                      );
+                    })
+                  )}
                 </div>
-              </div>
+              )}
             </div>
           </section>
 
-          {/* Entidades Responsáveis (Home Showcase — zero fictional profiles) */}
-          {(data.responsibleEntities ?? []).length > 0 && (
-            <section className="border-b border-purple-100 bg-white py-14 sm:py-16">
-              <div className="mx-auto max-w-[1380px] px-4 sm:px-6 lg:px-8">
-                <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
-                  <div>
-                    <span className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#5B21B6]">
-                      Governação e Responsabilidade
-                    </span>
-                    <h2 className="mt-1 font-serif text-2xl font-bold text-[#2E1065] sm:text-3xl">
-                      Entidades Responsáveis
-                    </h2>
-                  </div>
+          {/* COMPACT CONFIDENTIAL SOS & COLLAPSIBLE QUICK CONTACT */}
+          <section className="bg-[#FAF7FF]/60 py-10">
+            <div className="mx-auto max-w-[1380px] px-4 sm:px-6 lg:px-8 space-y-6">
+              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 rounded-2xl bg-gradient-to-br from-[#4C1D95] via-[#5B21B6] to-[#3B0764] p-6 text-white shadow-lg">
+                <div className="max-w-2xl">
+                  <h3 className="font-serif text-xl font-bold">
+                    Precisa de Ajuda ou Quer Denunciar Violência?
+                  </h3>
+                  <p className="mt-1.5 text-sm leading-relaxed text-purple-100">
+                    Canal confidencial 24h sem necessidade de registo. Conte o que está a acontecer e receba acompanhamento discreto.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
                   <button
                     type="button"
-                    onClick={() => {
-                      onNavigate('about');
-                      window.scrollTo({ top: 0, behavior: 'smooth' });
-                    }}
-                    className="text-xs font-bold text-[#5B21B6] hover:underline"
+                    onClick={onOpenSOS}
+                    className="inline-flex items-center gap-2 rounded-full bg-red-600 px-5 py-2.5 text-xs font-bold text-white shadow hover:bg-red-700 transition-colors"
                   >
-                    Ver estrutura institucional →
+                    <ShieldAlert className="h-4 w-4" aria-hidden="true" />
+                    Pedir Socorro Agora
                   </button>
-                </div>
-
-                <div className="mt-8 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
-                  {(data.responsibleEntities ?? []).map((ent) => (
-                    <button
-                      key={ent.id}
-                      type="button"
-                      onClick={() => setSelectedEntity(ent)}
-                      className="group text-left rounded-2xl border border-purple-100 bg-[#FAF7FF]/40 p-5 hover:border-[#7C3AED] hover:bg-white transition-all shadow-xs"
-                    >
-                      <div className="flex items-center gap-3.5">
-                        <div className="h-14 w-14 overflow-hidden rounded-full border-2 border-purple-200 bg-purple-100 flex items-center justify-center shrink-0">
-                          {ent.photoUrl ? (
-                            <img
-                              src={resolveAssetUrl(ent.photoUrl)}
-                              alt={ent.fullName}
-                              className="h-full w-full object-cover"
-                            />
-                          ) : (
-                            <User className="h-6 w-6 text-[#5B21B6]" aria-hidden="true" />
-                          )}
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-[#5B21B6] truncate">
-                            {ent.roleTitle}
-                          </p>
-                          <h3 className="font-serif text-base font-bold text-[#2E1065] truncate">
-                            {ent.fullName}
-                          </h3>
-                          {ent.responsibilityArea && (
-                            <p className="text-[11px] text-stone-500 truncate">
-                              {ent.responsibilityArea}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                      <p className="mt-3 text-xs text-stone-600 line-clamp-2">{ent.biography}</p>
-                      <span className="mt-3 inline-flex items-center gap-1 text-xs font-bold text-[#4C1D95] group-hover:underline">
-                        Ler biografia completa →
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </section>
-          )}
-
-          {/* Quick Contact Section */}
-          <section className="bg-white py-14 sm:py-16">
-            <div className="mx-auto max-w-[1380px] px-4 sm:px-6 lg:px-8">
-              <div className="grid grid-cols-1 gap-10 lg:grid-cols-12">
-                <div className="lg:col-span-5 space-y-4">
-                  <span className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#5B21B6]">
-                    Fale Connosco
-                  </span>
-                  <h2 className="font-serif text-2xl sm:text-3xl font-bold text-[#2E1065]">
-                    Contacto Rápido
-                  </h2>
-                  <p className="text-sm leading-relaxed text-stone-600">
-                    Para parcerias institucionais, imprensa, voluntariado ou informações gerais,
-                    envie-nos uma mensagem ou utilize o correio oficial da associação.
-                  </p>
-                  <div className="pt-2 space-y-2.5 text-sm text-stone-700">
-                    <p className="flex items-center gap-2">
-                      <Mail className="h-4 w-4 text-[#5B21B6]" aria-hidden="true" />
-                      <span>{settings?.email || 'associacaoorera.org@gmail.com'}</span>
-                    </p>
-                    <p className="flex items-center gap-2">
-                      <Phone className="h-4 w-4 text-[#5B21B6]" aria-hidden="true" />
-                      <span>{settings?.phone}</span>
-                    </p>
-                  </div>
-                </div>
-
-                <form
-                  onSubmit={handleContactSubmit}
-                  className="lg:col-span-7 rounded-2xl border border-purple-100 bg-[#FAF7FF]/60 p-6 space-y-4"
-                >
-                  {contactFeedback && (
-                    <div
-                      className={`rounded-xl border px-4 py-2.5 text-sm ${
-                        contactFeedback.ok
-                          ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                          : 'border-red-200 bg-red-50 text-red-800'
-                      }`}
-                    >
-                      {contactFeedback.text}
-                    </div>
-                  )}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <input
-                      type="text"
-                      required
-                      value={contactName}
-                      onChange={(e) => setContactName(e.target.value)}
-                      placeholder="Nome completo *"
-                      className="rounded-xl border border-purple-200 bg-white px-3.5 py-2.5 text-sm"
-                    />
-                    <input
-                      type="email"
-                      required
-                      value={contactEmail}
-                      onChange={(e) => setContactEmail(e.target.value)}
-                      placeholder="Correio electrónico *"
-                      className="rounded-xl border border-purple-200 bg-white px-3.5 py-2.5 text-sm"
-                    />
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <input
-                      type="tel"
-                      value={contactPhone}
-                      onChange={(e) => setContactPhone(e.target.value)}
-                      placeholder="Telefone (opcional)"
-                      className="rounded-xl border border-purple-200 bg-white px-3.5 py-2.5 text-sm"
-                    />
-                    <input
-                      type="text"
-                      required
-                      value={contactSubject}
-                      onChange={(e) => setContactSubject(e.target.value)}
-                      placeholder="Assunto *"
-                      className="rounded-xl border border-purple-200 bg-white px-3.5 py-2.5 text-sm"
-                    />
-                  </div>
-                  <textarea
-                    required
-                    rows={3}
-                    value={contactMessage}
-                    onChange={(e) => setContactMessage(e.target.value)}
-                    placeholder="Escreva a sua mensagem... *"
-                    className="w-full rounded-xl border border-purple-200 bg-white px-3.5 py-2.5 text-sm"
-                  />
                   <button
-                    type="submit"
-                    disabled={contactLoading}
-                    className="rounded-full bg-gradient-to-r from-[#5B21B6] to-[#4C1D95] px-6 py-2.5 text-xs font-bold uppercase tracking-wider text-white shadow-sm hover:from-[#4C1D95] hover:to-[#3B0764] disabled:opacity-60"
+                    type="button"
+                    onClick={() => setShowQuickContact((prev) => !prev)}
+                    aria-expanded={showQuickContact}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-white/50 px-5 py-2.5 text-xs font-bold text-white hover:bg-white/10 transition-colors"
                   >
-                    {contactLoading ? 'A enviar...' : 'Enviar Mensagem'}
+                    <Mail className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{showQuickContact ? 'Ocultar Contacto' : 'Contacto Rápido'}</span>
                   </button>
-                </form>
+                </div>
               </div>
+
+              {showQuickContact && (
+                <div className="rounded-2xl border border-purple-100 bg-white p-6 shadow-xs">
+                  <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
+                    <div className="lg:col-span-5 space-y-3">
+                      <span className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#5B21B6]">
+                        Fale Connosco
+                      </span>
+                      <h3 className="font-serif text-2xl font-bold text-[#2E1065]">
+                        Contacto Rápido
+                      </h3>
+                      <p className="text-sm leading-relaxed text-stone-600">
+                        Para parcerias institucionais, imprensa, voluntariado ou informações gerais, utilize o formulário ou os canais oficiais.
+                      </p>
+                      <div className="pt-2 space-y-2 text-sm text-stone-700">
+                        <p className="flex items-center gap-2">
+                          <Mail className="h-4 w-4 text-[#5B21B6]" aria-hidden="true" />
+                          <span>{settings?.email || 'associacaoorera.org@gmail.com'}</span>
+                        </p>
+                        <p className="flex items-center gap-2">
+                          <Phone className="h-4 w-4 text-[#5B21B6]" aria-hidden="true" />
+                          <span>{settings?.phone}</span>
+                        </p>
+                      </div>
+                    </div>
+
+                    <form onSubmit={handleContactSubmit} className="lg:col-span-7 space-y-4">
+                      {contactFeedback && (
+                        <div
+                          className={`rounded-xl border px-4 py-2.5 text-sm ${
+                            contactFeedback.ok
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                              : 'border-red-200 bg-red-50 text-red-800'
+                          }`}
+                        >
+                          {contactFeedback.text}
+                        </div>
+                      )}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <input
+                          type="text"
+                          required
+                          value={contactName}
+                          onChange={(e) => setContactName(e.target.value)}
+                          placeholder="Nome completo *"
+                          className="rounded-xl border border-purple-200 bg-white px-3.5 py-2.5 text-sm"
+                        />
+                        <input
+                          type="email"
+                          required
+                          value={contactEmail}
+                          onChange={(e) => setContactEmail(e.target.value)}
+                          placeholder="Correio electrónico *"
+                          className="rounded-xl border border-purple-200 bg-white px-3.5 py-2.5 text-sm"
+                        />
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <input
+                          type="tel"
+                          value={contactPhone}
+                          onChange={(e) => setContactPhone(e.target.value)}
+                          placeholder="Telefone (opcional)"
+                          className="rounded-xl border border-purple-200 bg-white px-3.5 py-2.5 text-sm"
+                        />
+                        <input
+                          type="text"
+                          required
+                          value={contactSubject}
+                          onChange={(e) => setContactSubject(e.target.value)}
+                          placeholder="Assunto *"
+                          className="rounded-xl border border-purple-200 bg-white px-3.5 py-2.5 text-sm"
+                        />
+                      </div>
+                      <textarea
+                        required
+                        rows={3}
+                        value={contactMessage}
+                        onChange={(e) => setContactMessage(e.target.value)}
+                        placeholder="Escreva a sua mensagem... *"
+                        className="w-full rounded-xl border border-purple-200 bg-white px-3.5 py-2.5 text-sm"
+                      />
+                      <button
+                        type="submit"
+                        disabled={contactLoading}
+                        className="rounded-full bg-gradient-to-r from-[#5B21B6] to-[#4C1D95] px-6 py-2.5 text-xs font-bold uppercase tracking-wider text-white shadow-sm hover:from-[#4C1D95] hover:to-[#3B0764] disabled:opacity-60"
+                      >
+                        {contactLoading ? 'A enviar...' : 'Enviar Mensagem'}
+                      </button>
+                    </form>
+                  </div>
+                </div>
+              )}
             </div>
           </section>
         </div>
