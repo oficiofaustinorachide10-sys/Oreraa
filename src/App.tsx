@@ -16,6 +16,7 @@ import {
   fetchSupabaseMemberBundle,
   isOwnerAdminEmail,
   saveSupabaseDisplayName,
+  sendSupabaseWelcomeEmail,
   subscribeActiveMembersRealtime,
   subscribeGlobalEngagementRealtime,
   syncSupabaseProfile,
@@ -81,6 +82,7 @@ export default function App() {
   const seenNotifIdsRef = useRef<Set<number>>(new Set());
 
   const [activeArea, setActiveArea] = useState<WorkspaceArea>('public');
+  const [memberInitialTab, setMemberInitialTab] = useState<'overview' | 'profile'>('overview');
   const [activePublicPage, setActivePublicPage] = useState<PublicPage>('home');
   const [deepLinkTarget, setDeepLinkTarget] = useState<{
     entityType: PublicationEntityType;
@@ -369,13 +371,22 @@ export default function App() {
     if (!authUser) return;
     const saved = await saveSupabaseDisplayName(authUser, chosenName);
 
+    let expressWelcomed = false;
     try {
       await authFetch('./api/me/profile', {
         method: 'PATCH',
         body: JSON.stringify({ displayName: saved.display_name }),
       });
+      const emailRes = await authFetch('./api/auth/welcome-email', {
+        method: 'POST',
+      });
+      expressWelcomed = emailRes.ok;
     } catch {
       // Static mode skips Express PATCH
+    }
+
+    if (!expressWelcomed) {
+      await sendSupabaseWelcomeEmail(authUser, saved.display_name);
     }
 
     setSession((prev) =>
@@ -535,7 +546,10 @@ export default function App() {
         notifications={notifications}
         unreadCount={unreadCount}
         onNavigatePublic={setActivePublicPage}
-        onSelectArea={setActiveArea}
+        onSelectArea={(area) => {
+          setMemberInitialTab('overview');
+          setActiveArea(area);
+        }}
         onOpenSOS={() => setSosOpen(true)}
         onOpenAuth={() => setAuthOpen(true)}
         onOpenSearch={() => setSearchOpen(true)}
@@ -625,6 +639,11 @@ export default function App() {
                 onNavigate={setActivePublicPage}
                 onOpenSOS={() => setSosOpen(true)}
                 onOpenAuth={() => setAuthOpen(true)}
+                onOpenProfile={() => {
+                  setMemberInitialTab('profile');
+                  setActiveArea('member');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
                 onRefreshPublic={() => fetchPublicBootstrap()}
               />
             )}
@@ -635,7 +654,11 @@ export default function App() {
           <MemberWorkspace
             session={session}
             settings={publicData.settings}
-            onSelectArea={setActiveArea}
+            initialTab={memberInitialTab}
+            onSelectArea={(area) => {
+              setMemberInitialTab('overview');
+              setActiveArea(area);
+            }}
             onOpenSOS={() => setSosOpen(true)}
             onOpenAuth={() => setAuthOpen(true)}
             onSessionRefresh={refreshSession}

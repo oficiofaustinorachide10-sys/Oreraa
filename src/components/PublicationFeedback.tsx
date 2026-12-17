@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Eye, Lock, MessageSquare, Send, Star, Trash2, User } from 'lucide-react';
+import { Lock, MessageSquare, Send, Star, Trash2, User } from 'lucide-react';
 import { authFetch } from '../lib/authClient';
 import {
   addLocalFallbackComment,
@@ -140,14 +140,13 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
 
   const likesCount = localSummary.likesCount ?? 0;
   const commentsCount = localSummary.commentsCount ?? 0;
-  const viewsCount = localSummary.viewsCount ?? 0;
   const liked = Boolean(localSummary.userLiked);
 
   return (
     <div
       className="flex flex-wrap items-center gap-2"
       role="group"
-      aria-label="Reações, comentários e visualizações"
+      aria-label="Reações e comentários"
     >
       {/* Direct Star Like Toggle */}
       <button
@@ -195,15 +194,6 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
         <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
         <span>{commentsCount}</span>
       </button>
-
-      {/* Real-time Views Counter */}
-      <span
-        className="inline-flex items-center gap-1.5 rounded-full border border-purple-100 bg-white px-2.5 py-1.5 text-xs font-semibold text-stone-600 tabular-nums"
-        title="Total de visualizações em tempo real"
-      >
-        <Eye className="h-3.5 w-3.5 text-[#5B21B6]" aria-hidden="true" />
-        <span>{viewsCount}</span>
-      </span>
     </div>
   );
 };

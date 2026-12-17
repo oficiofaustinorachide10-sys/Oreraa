@@ -258,6 +258,109 @@ export async function saveSupabaseDisplayName(
   return nextRecord;
 }
 
+export async function saveSupabaseProfileDetails(
+  authUser: SupabaseUser,
+  updates: { displayName?: string; avatarUrl?: string | null; phone?: string | null },
+): Promise<SupabaseProfileRecord> {
+  const email = (authUser.email || '').trim().toLowerCase();
+  const ownerAdmin = isOwnerAdminEmail(email);
+  const existingLocal = readLocalProfile(authUser.id);
+  const resolvedRole = ownerAdmin
+    ? 'superadministrador'
+    : existingLocal?.role || 'visitante';
+
+  const cleanName =
+    updates.displayName !== undefined
+      ? updates.displayName.trim() || existingLocal?.display_name || defaultDisplayNameFromUser(authUser)
+      : existingLocal?.display_name || defaultDisplayNameFromUser(authUser);
+
+  const nextAvatar =
+    updates.avatarUrl === undefined
+      ? existingLocal?.avatar_url || defaultAvatarFromUser(authUser)
+      : updates.avatarUrl || '';
+
+  const nextRecord: SupabaseProfileRecord = {
+    id: authUser.id,
+    email,
+    display_name: cleanName,
+    avatar_url: nextAvatar,
+    phone: updates.phone !== undefined ? updates.phone || '' : existingLocal?.phone || '',
+    role: resolvedRole,
+    profile_completed: true,
+    email_notifications: existingLocal?.email_notifications ?? true,
+  };
+
+  const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
+  if (sb) {
+    try {
+      const { data, error } = await sb
+        .from('profiles')
+        .upsert(
+          {
+            id: authUser.id,
+            email,
+            display_name: cleanName,
+            avatar_url: nextAvatar,
+            role: resolvedRole,
+            profile_completed: true,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'id' },
+        )
+        .select(
+          'id, email, display_name, avatar_url, role, profile_completed, email_notifications, created_at',
+        )
+        .single();
+
+      if (!error && data) {
+        const saved = {
+          ...(data as SupabaseProfileRecord),
+          phone: nextRecord.phone,
+        };
+        if (ownerAdmin) saved.role = 'superadministrador';
+        writeLocalProfile(saved);
+        return saved;
+      }
+    } catch {
+      // Fall back to local cache
+    }
+  }
+
+  writeLocalProfile(nextRecord);
+  return nextRecord;
+}
+
+export async function sendSupabaseWelcomeEmail(
+  authUser: SupabaseUser,
+  displayName: string,
+): Promise<void> {
+  const email = (authUser.email || '').trim().toLowerCase();
+  if (!email) return;
+
+  const sentKey = `orera_welcome_email_sent:${authUser.id}`;
+  if (typeof window !== 'undefined' && window.localStorage.getItem(sentKey) === '1') {
+    return;
+  }
+
+  const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
+  if (!sb) return;
+
+  try {
+    await sb.functions.invoke('send-welcome-email', {
+      body: {
+        userId: authUser.id,
+        email,
+        displayName,
+      },
+    });
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(sentKey, '1');
+    }
+  } catch {
+    // Edge function may not be deployed in local dev
+  }
+}
+
 export async function fetchSupabaseActiveMembersCount(): Promise<number | null> {
   const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
   if (!sb) return null;

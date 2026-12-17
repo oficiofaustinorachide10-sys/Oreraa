@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
-import { and, count, desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, ne, or, sql } from 'drizzle-orm';
 import supabaseConfig from './supabase-config.json';
 import { db, ensureDatabaseReady } from './src/db/index.ts';
 import {
@@ -43,7 +43,7 @@ const app = express();
 const PORT = Number(process.env['PORT'] || 3000);
 
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '8mb' }));
 
 const ADMIN_ROLES = ['administrador', 'superadministrador'];
 const COORDINATION_ROLES = ['coordenador', 'administrador', 'superadministrador'];
@@ -60,6 +60,38 @@ const MEMBER_CAPABLE_ROLES = [
 function sanitizeText(value: unknown, maxLen = 2000): string {
   if (typeof value !== 'string') return '';
   return value.trim().slice(0, maxLen);
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeImageSource(value: unknown, maxLen = 4_500_000): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLen) return null;
+  if (
+    /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  if (/^(\/)?(src\/)?assets\/[A-Za-z0-9/_.-]+$/.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 function slugify(input: string): string {
@@ -286,11 +318,13 @@ async function dispatchNewContentNotification(params: {
 
     if (resendKey && emailRecipients.length > 0) {
       const subject = `[ORERA] ${labelMap[params.contentType]}: ${params.title}`;
+      const safeTitle = escapeHtml(params.title);
+      const safeSummary = escapeHtml(params.summary);
       const html = `
         <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; color: #1c1917;">
           <h2 style="color: #4C1D95;">${labelMap[params.contentType]} na Plataforma ORERA</h2>
-          <h3 style="margin-bottom: 8px;">${params.title}</h3>
-          <p style="line-height: 1.6; color: #44403c;">${params.summary}</p>
+          <h3 style="margin-bottom: 8px;">${safeTitle}</h3>
+          <p style="line-height: 1.6; color: #44403c;">${safeSummary}</p>
           <p style="margin-top: 20px;">
             <a href="${contentUrl}" style="background:#4C1D95;color:#fff;padding:12px 20px;border-radius:999px;text-decoration:none;font-weight:bold;">
               Ver conteúdo na plataforma
@@ -344,6 +378,116 @@ async function dispatchNewContentNotification(params: {
     }
   } catch (err) {
     console.error('Failed to dispatch new content notification:', err);
+  }
+}
+
+async function sendWelcomeEmailForUser(user: {
+  id: number;
+  email: string;
+  displayName: string;
+  welcomeEmailSent: boolean;
+}): Promise<{ sent: boolean; alreadySent: boolean }> {
+  if (user.welcomeEmailSent) {
+    return { sent: false, alreadySent: true };
+  }
+  if (!user.email || user.email.endsWith('@orera.local')) {
+    return { sent: false, alreadySent: false };
+  }
+
+  try {
+    const [marked] = await db
+      .update(users)
+      .set({ welcomeEmailSent: true, updatedAt: new Date() })
+      .where(and(eq(users.id, user.id), eq(users.welcomeEmailSent, false)))
+      .returning({ id: users.id });
+
+    if (!marked) {
+      return { sent: false, alreadySent: true };
+    }
+
+    await db.insert(notifications).values({
+      userId: user.id,
+      title: 'Bem-vinda(o) à Rede ORERA!',
+      message: `Olá ${user.displayName}, a sua conta foi criada e autenticada com sucesso na plataforma ORERA.`,
+      type: 'sucesso',
+    });
+
+    const siteBase = (
+      process.env['PUBLIC_SITE_URL'] || 'https://oficiofaustinorachide10-sys.github.io/Oreraa'
+    ).replace(/\/+$/, '');
+    const resendKey = process.env['RESEND_API_KEY']?.trim();
+    const fromEmail =
+      process.env['RESEND_FROM_EMAIL']?.trim() || 'ORERA <notificacoes@orera.org>';
+
+    const safeName = escapeHtml(user.displayName || 'Membro ORERA');
+    const html = `
+      <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #ede9fe; border-radius: 16px; overflow: hidden; background: #ffffff;">
+        <div style="background: linear-gradient(135deg, #4C1D95, #6D28D9); padding: 28px; color: #ffffff;">
+          <p style="margin: 0; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; opacity: 0.9;">ORERA — Associação Rede de Raparigas em Acção</p>
+          <h1 style="margin: 8px 0 0; font-size: 22px; line-height: 1.3;">Bem-vinda(o) à nossa rede!</h1>
+        </div>
+        <div style="padding: 28px; color: #1c1917;">
+          <p style="margin: 0 0 14px; font-size: 15px;">Olá, <strong>${safeName}</strong>,</p>
+          <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.65; color: #44403c;">
+            É uma alegria receber você na plataforma digital da <strong>ORERA — Associação Rede de Raparigas em Acção</strong>. A sua conta Google foi criada e sincronizada com sucesso.
+          </p>
+          <p style="margin: 0 0 22px; font-size: 14px; line-height: 1.65; color: #44403c;">
+            Já pode personalizar a sua fotografia de perfil, interagir com estrelas e comentários nos projectos, acompanhar eventos comunitários ou submeter a sua candidatura a membro para emissão do Cartão Digital.
+          </p>
+          <a href="${escapeHtml(siteBase)}" style="display: inline-block; background: #5B21B6; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 12px 24px; border-radius: 999px;">
+            Aceder à Plataforma ORERA →
+          </a>
+          <p style="margin: 24px 0 0; font-size: 12px; color: #78716c;">
+            Juntas por uma sociedade mais justa e igualitária.<br />
+            Associação Rede de Raparigas em Acção (ORERA)
+          </p>
+        </div>
+      </div>
+    `;
+
+    if (resendKey) {
+      const response = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${resendKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: fromEmail,
+          to: [user.email],
+          subject: 'Bem-vinda(o) à ORERA — Rede de Raparigas em Acção!',
+          html,
+        }),
+      });
+      return { sent: response.ok, alreadySent: false };
+    }
+
+    const serviceRoleKey = process.env['SUPABASE_SERVICE_ROLE_KEY']?.trim();
+    const sbUrl = (
+      process.env['SUPABASE_URL'] ||
+      process.env['VITE_SUPABASE_URL'] ||
+      supabaseConfig.supabaseUrl ||
+      ''
+    ).trim();
+    if (serviceRoleKey && sbUrl) {
+      const response = await fetch(`${sbUrl.replace(/\/+$/, '')}/functions/v1/send-welcome-email`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${serviceRoleKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          email: user.email,
+          displayName: user.displayName,
+        }),
+      });
+      return { sent: response.ok, alreadySent: false };
+    }
+
+    return { sent: false, alreadySent: false };
+  } catch (err) {
+    console.error('Failed to send welcome email:', err);
+    return { sent: false, alreadySent: false };
   }
 }
 
@@ -420,11 +564,23 @@ app.get('/api/public/bootstrap', optionalAuth, async (req: AuthRequest, res) => 
       .from(partners)
       .where(eq(partners.status, 'aprovado'))
       .orderBy(partners.organizationName);
-    const galleryRows = await db
+    const allGalleryRows = await db
       .select()
       .from(gallery)
       .where(eq(gallery.hasConsent, true))
-      .orderBy(desc(gallery.createdAt));
+      .orderBy(asc(gallery.id));
+    const galleryRows = allGalleryRows
+      .filter((g) => g.album !== 'Carrossel Hero')
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    const heroSlideRows = allGalleryRows
+      .filter((g) => g.album === 'Carrossel Hero')
+      .map((g) => ({
+        id: g.id,
+        image: g.mediaUrl,
+        alt: g.title,
+        caption: g.caption,
+        createdAt: new Date(g.createdAt).toISOString(),
+      }));
     const publicDocs = await db
       .select()
       .from(documents)
@@ -564,6 +720,7 @@ app.get('/api/public/bootstrap', optionalAuth, async (req: AuthRequest, res) => 
       events: enrichedEvents,
       partners: partnerRows,
       gallery: galleryRows,
+      heroSlides: heroSlideRows,
       documents: publicDocs,
       announcements: publicAnnouncements,
       activeMembersCount: Number(activeMembersCount),
@@ -1146,6 +1303,10 @@ app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {
       .from(notifications)
       .where(and(eq(notifications.userId, user.id), eq(notifications.isRead, false)));
 
+    if (!user.welcomeEmailSent) {
+      void sendWelcomeEmailForUser(user);
+    }
+
     res.json({
       user,
       membership: membership ?? null,
@@ -1161,6 +1322,16 @@ app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+app.post('/api/auth/welcome-email', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const result = await sendWelcomeEmailForUser(req.dbUser!);
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    console.error('Welcome email endpoint error:', error);
+    res.status(500).json({ error: 'Erro ao enviar e-mail de boas-vindas.' });
+  }
+});
+
 app.patch('/api/me/profile', requireAuth, async (req: AuthRequest, res) => {
   try {
     const user = req.dbUser!;
@@ -1169,7 +1340,13 @@ app.patch('/api/me/profile', requireAuth, async (req: AuthRequest, res) => {
     const province = sanitizeText(req.body?.province, 80) || null;
     const district = sanitizeText(req.body?.district, 80) || null;
     const bio = sanitizeText(req.body?.bio, 1000) || null;
-    const avatarUrl = sanitizeText(req.body?.avatarUrl, 500) || user.avatarUrl;
+    const rawAvatar = req.body?.avatarUrl;
+    const avatarUrl =
+      rawAvatar === undefined
+        ? user.avatarUrl
+        : rawAvatar === '' || rawAvatar === null
+          ? null
+          : sanitizeImageSource(rawAvatar) ?? user.avatarUrl;
     const photoConsent =
       req.body?.photoConsent !== undefined ? Boolean(req.body?.photoConsent) : user.photoConsent;
     const isMinor = req.body?.isMinor !== undefined ? Boolean(req.body?.isMinor) : user.isMinor;
@@ -1764,6 +1941,11 @@ app.get(
           phone: users.phone,
           avatarUrl: users.avatarUrl,
           province: users.province,
+          district: users.district,
+          bio: users.bio,
+          photoConsent: users.photoConsent,
+          isMinor: users.isMinor,
+          guardianConsent: users.guardianConsent,
           role: users.role,
           memberType: memberships.memberType,
           status: memberships.status,
@@ -1789,7 +1971,7 @@ app.get(
               )
             : undefined,
         )
-        .orderBy(desc(memberships.createdAt));
+        .orderBy(asc(memberships.createdAt));
 
       res.json({ members: rows });
     } catch (error) {
@@ -1856,8 +2038,8 @@ app.patch(
             .where(eq(memberCards.id, card.id));
           await db.insert(notifications).values({
             userId: targetUser.id,
-            title: 'Adesão Aprovada na ORERA',
-            message: `A sua adesão foi aprovada e o seu cartão digital (${card.cardNumber}) já está disponível.`,
+            title: 'Pedido de Adesão Aceite',
+            message: 'O seu pedido foi aceite, aguarde o cartão de membro.',
             type: 'sucesso',
           });
         } else if (status === 'suspenso' || status === 'rejeitado') {
@@ -1865,6 +2047,15 @@ app.patch(
             .update(memberCards)
             .set({ status: 'inativo' })
             .where(eq(memberCards.userId, targetUser.id));
+          if (status === 'rejeitado') {
+            await db.insert(notifications).values({
+              userId: targetUser.id,
+              title: 'Actualização da Candidatura ORERA',
+              message:
+                'A sua candidatura a membro não foi aceite neste momento. Poderá actualizar os seus dados e voltar a submeter.',
+              type: 'info',
+            });
+          }
         }
       }
 
@@ -2493,6 +2684,185 @@ app.delete(
     } catch (error) {
       console.error('Delete document error:', error);
       res.status(500).json({ error: 'Erro ao eliminar documento.' });
+    }
+  },
+);
+
+// Hero Carousel Slides Management (stored in gallery with album = 'Carrossel Hero')
+app.get(
+  '/api/admin/hero-slides',
+  requireAuth,
+  requireRole(EDITORIAL_ROLES),
+  async (_req: AuthRequest, res) => {
+    try {
+      await ensureSeeded();
+      let rows = await db
+        .select()
+        .from(gallery)
+        .where(eq(gallery.album, 'Carrossel Hero'))
+        .orderBy(asc(gallery.id));
+
+      if (rows.length === 0) {
+        rows = await db
+          .insert(gallery)
+          .values([
+            {
+              title: 'Raparigas e jovens mulheres reunidas em acção comunitária pela ORERA',
+              album: 'Carrossel Hero',
+              category: 'Carrossel Hero',
+              mediaType: 'image',
+              mediaUrl: 'src/assets/images/hero_orera_community_1797338954566.jpg',
+              caption: 'Imagem principal do banner inicial',
+              hasConsent: true,
+              isDemo: false,
+            },
+            {
+              title: 'Actividades educativas e mentoria comunitária para raparigas',
+              album: 'Carrossel Hero',
+              category: 'Carrossel Hero',
+              mediaType: 'image',
+              mediaUrl: 'src/assets/images/project_education_girls_1797338954458.jpg',
+              caption: 'Mentoria e capacitação escolar',
+              hasConsent: true,
+              isDemo: false,
+            },
+            {
+              title: 'Acolhimento seguro, escuta activa e apoio comunitário da ORERA',
+              album: 'Carrossel Hero',
+              category: 'Carrossel Hero',
+              mediaType: 'image',
+              mediaUrl: 'src/assets/images/project_protection_support_1797338956726.jpg',
+              caption: 'Protecção e apoio psicossocial',
+              hasConsent: true,
+              isDemo: false,
+            },
+            {
+              title: 'Mobilização comunitária, liderança e cidadania juvenil da ORERA',
+              album: 'Carrossel Hero',
+              category: 'Carrossel Hero',
+              mediaType: 'image',
+              mediaUrl: 'src/assets/images/news_leadership_forum_1797338957356.jpg',
+              caption: 'Liderança juvenil e cidadania',
+              hasConsent: true,
+              isDemo: false,
+            },
+          ])
+          .returning();
+      }
+
+      res.json({
+        slides: rows.map((r) => ({
+          id: r.id,
+          image: r.mediaUrl,
+          alt: r.title,
+          caption: r.caption,
+          createdAt: new Date(r.createdAt).toISOString(),
+        })),
+      });
+    } catch (error) {
+      console.error('Admin hero slides fetch error:', error);
+      res.status(500).json({ error: 'Erro ao carregar imagens do carrossel.' });
+    }
+  },
+);
+
+app.post(
+  '/api/admin/hero-slides',
+  requireAuth,
+  requireRole(EDITORIAL_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const safeUrl = sanitizeImageSource(req.body?.image ?? req.body?.mediaUrl);
+      const alt = sanitizeText(req.body?.alt ?? req.body?.title, 200) || 'Fotografia institucional ORERA';
+      const caption = sanitizeText(req.body?.caption, 300) || '';
+
+      if (!safeUrl) {
+        res.status(400).json({
+          error: 'Envie uma imagem válida (JPEG, PNG ou WebP até 3MB) ou um URL HTTPS.',
+        });
+        return;
+      }
+
+      const [created] = await db
+        .insert(gallery)
+        .values({
+          title: alt,
+          album: 'Carrossel Hero',
+          category: 'Carrossel Hero',
+          mediaType: 'image',
+          mediaUrl: safeUrl,
+          caption,
+          hasConsent: true,
+          isDemo: false,
+        })
+        .returning();
+
+      await logAudit(
+        req.dbUser!.email,
+        req.dbUser!.role,
+        'ADICIONAR_SLIDE_HERO',
+        'gallery',
+        created.id,
+        alt,
+      );
+
+      res.status(201).json({
+        slide: {
+          id: created.id,
+          image: created.mediaUrl,
+          alt: created.title,
+          caption: created.caption,
+          createdAt: new Date(created.createdAt).toISOString(),
+        },
+        message: 'Fotografia adicionada ao carrossel da página inicial.',
+      });
+    } catch (error) {
+      console.error('Create hero slide error:', error);
+      res.status(500).json({ error: 'Erro ao guardar fotografia no carrossel.' });
+    }
+  },
+);
+
+app.delete(
+  '/api/admin/hero-slides/:id',
+  requireAuth,
+  requireRole(EDITORIAL_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Identificador de imagem inválido.' });
+        return;
+      }
+
+      const currentSlides = await db
+        .select({ id: gallery.id })
+        .from(gallery)
+        .where(eq(gallery.album, 'Carrossel Hero'));
+
+      if (currentSlides.length <= 1) {
+        res.status(400).json({
+          error: 'O carrossel deve manter pelo menos 1 fotografia activa.',
+        });
+        return;
+      }
+
+      await db
+        .delete(gallery)
+        .where(and(eq(gallery.id, id), eq(gallery.album, 'Carrossel Hero')));
+
+      await logAudit(
+        req.dbUser!.email,
+        req.dbUser!.role,
+        'REMOVER_SLIDE_HERO',
+        'gallery',
+        id,
+      );
+
+      res.json({ ok: true, message: 'Fotografia removida do carrossel.' });
+    } catch (error) {
+      console.error('Delete hero slide error:', error);
+      res.status(500).json({ error: 'Erro ao remover fotografia do carrossel.' });
     }
   },
 );

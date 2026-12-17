@@ -3,6 +3,7 @@ import {
   Bell,
   BookOpen,
   Calendar,
+  Camera,
   CheckCircle2,
   CreditCard,
   FileText,
@@ -12,9 +13,11 @@ import {
   MessageSquare,
   Settings,
   ShieldAlert,
+  Trash2,
   User,
 } from 'lucide-react';
-import { authFetch, logOut } from '../lib/authClient';
+import { authFetch, getCurrentAuthUser, logOut } from '../lib/authClient';
+import { saveSupabaseProfileDetails } from '../lib/supabaseData';
 import { MemberDigitalCard } from './MemberDigitalCard';
 import type {
   ActivityItem,
@@ -81,6 +84,7 @@ interface MemberDashboardPayload {
 interface MemberWorkspaceProps {
   session: SessionData;
   settings?: OrganizationSettings | null;
+  initialTab?: MemberTab;
   onSelectArea: (area: WorkspaceArea) => void;
   onOpenSOS: () => void;
   onOpenAuth: () => void;
@@ -88,19 +92,64 @@ interface MemberWorkspaceProps {
   onVerifyCardToken: (token: string) => void;
 }
 
+async function compressAvatarFile(file: File): Promise<string> {
+  const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+  if (!allowed.includes(file.type.toLowerCase())) {
+    throw new Error('Formato não suportado. Use uma imagem JPEG, PNG ou WebP.');
+  }
+  if (file.size > 6 * 1024 * 1024) {
+    throw new Error('A imagem excede 6MB. Escolha um ficheiro mais leve.');
+  }
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const size = 400;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Não foi possível processar a imagem.'));
+          return;
+        }
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/jpeg', 0.86));
+      };
+      img.onerror = () => reject(new Error('Não foi possível ler a imagem seleccionada.'));
+      img.src = String(reader.result);
+    };
+    reader.onerror = () => reject(new Error('Erro ao carregar o ficheiro.'));
+    reader.readAsDataURL(file);
+  });
+}
+
 export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   session,
   settings,
+  initialTab = 'overview',
   onSelectArea,
   onOpenSOS,
   onOpenAuth,
   onSessionRefresh,
   onVerifyCardToken,
 }) => {
-  const [tab, setTab] = useState<MemberTab>('overview');
+  const [tab, setTab] = useState<MemberTab>(initialTab);
   const [data, setData] = useState<MemberDashboardPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
+
+  useEffect(() => {
+    if (initialTab) {
+      setTab(initialTab);
+    }
+  }, [initialTab]);
 
   // Profile form state
   const [displayName, setDisplayName] = useState(session.user.displayName);
@@ -166,8 +215,17 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
     setTimeout(() => setFeedback(null), 4000);
   };
 
-  const handleSaveProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const persistProfileChanges = async (overrideAvatar?: string) => {
+    const nextAvatar = overrideAvatar !== undefined ? overrideAvatar : avatarUrl;
+    const authUser = await getCurrentAuthUser();
+    if (authUser) {
+      await saveSupabaseProfileDetails(authUser, {
+        displayName,
+        avatarUrl: nextAvatar,
+        phone,
+      });
+    }
+
     try {
       const res = await authFetch('./api/me/profile', {
         method: 'PATCH',
@@ -177,7 +235,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
           province,
           district,
           bio,
-          avatarUrl,
+          avatarUrl: nextAvatar,
           photoConsent,
           isMinor,
           guardianConsent,
@@ -189,10 +247,35 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
         const json = await res.json();
         await onSessionRefresh();
         showNotice(json.message || 'Perfil atualizado.');
+        return;
       }
     } catch {
-      showNotice('Alterações locais registadas.');
+      // Static environment falls back to Supabase profiles
     }
+
+    await onSessionRefresh();
+    showNotice('Perfil atualizado com sucesso.');
+  };
+
+  const handleAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPhotoUploading(true);
+    try {
+      const compressed = await compressAvatarFile(file);
+      setAvatarUrl(compressed);
+      await persistProfileChanges(compressed);
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Erro ao actualizar fotografia.');
+    } finally {
+      setPhotoUploading(false);
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await persistProfileChanges();
   };
 
   const handleSendMessage = async (e: React.FormEvent) => {
@@ -442,9 +525,62 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                 {tab === 'profile' && (
                   <form
                     onSubmit={handleSaveProfile}
-                    className="rounded-xl border border-stone-200 bg-white p-6 space-y-4"
+                    className="rounded-xl border border-stone-200 bg-white p-6 space-y-5"
                   >
                     <h2 className="text-xl font-semibold text-stone-950">Meu Perfil</h2>
+
+                    {/* Circular Profile Photo Uploader */}
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-4 rounded-xl border border-purple-100 bg-[#FAF7FF] p-4">
+                      <div className="h-20 w-20 overflow-hidden rounded-full border-2 border-[#5B21B6]/40 bg-purple-100 flex items-center justify-center shrink-0 shadow-xs">
+                        {avatarUrl ? (
+                          <img
+                            src={avatarUrl}
+                            alt={displayName}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <User className="h-8 w-8 text-[#5B21B6]" aria-hidden="true" />
+                        )}
+                      </div>
+                      <div className="flex-1 space-y-2">
+                        <div>
+                          <p className="text-sm font-bold text-[#2E1065]">Fotografia de Perfil</p>
+                          <p className="text-xs text-stone-600">
+                            Esta foto aparece no seu perfil, nos comentários e no seu Cartão Digital de Membro.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#4C1D95] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#3B0764] transition-colors">
+                            <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>
+                              {photoUploading ? 'A carregar...' : 'Carregar Nova Foto'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              onChange={handleAvatarFileChange}
+                              disabled={photoUploading}
+                              className="sr-only"
+                            />
+                          </label>
+                          {avatarUrl && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAvatarUrl('');
+                                void persistProfileChanges('');
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              Remover foto
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div>
                         <label className="block text-xs font-semibold text-stone-700 mb-1">
@@ -495,11 +631,11 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
 
                     <div>
                       <label className="block text-xs font-semibold text-stone-700 mb-1">
-                        URL da Fotografia de Perfil (para Cartão Digital)
+                        Ou cole um URL externo da Fotografia (opcional)
                       </label>
                       <input
                         type="url"
-                        value={avatarUrl}
+                        value={avatarUrl.startsWith('data:') ? '' : avatarUrl}
                         onChange={(e) => setAvatarUrl(e.target.value)}
                         placeholder="https://..."
                         className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"

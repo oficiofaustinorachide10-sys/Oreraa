@@ -26,4 +26,12 @@
   .no-print {
     display: none !important;
   }
+
+  .orera-id-card {
+    width: 85.60mm !important;
+    height: 53.98mm !important;
+    max-width: none !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
 }

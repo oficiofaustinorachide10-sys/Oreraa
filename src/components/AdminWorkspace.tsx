@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  ArrowLeft,
   BarChart3,
   Building2,
   Calendar,
@@ -8,6 +9,7 @@ import {
   Download,
   FileText,
   FolderKanban,
+  Image as ImageIcon,
   LogOut,
   MessageSquare,
   Newspaper,
@@ -16,10 +18,15 @@ import {
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  Upload,
+  UserCheck,
   Users,
+  XCircle,
 } from 'lucide-react';
 import { authFetch, logOut } from '../lib/authClient';
+import { resolveAssetUrl } from '../lib/assets';
 import type {
+  HeroSlideItem,
   OrganizationSettings,
   PartnerItem,
   PublicBootstrapData,
@@ -29,6 +36,8 @@ import type { WorkspaceArea } from './Header';
 
 type AdminTab =
   | 'dashboard'
+  | 'candidates'
+  | 'carousel'
   | 'sos'
   | 'members'
   | 'partners'
@@ -81,13 +90,62 @@ interface MemberAdminRow {
   displayName: string;
   email: string;
   phone: string | null;
+  avatarUrl?: string | null;
+  province?: string | null;
+  district?: string | null;
+  bio?: string | null;
+  photoConsent?: boolean;
+  isMinor?: boolean;
+  guardianConsent?: boolean;
   role: string;
   memberType: string;
   status: string;
   motivation: string | null;
+  skills?: string | null;
+  createdAt?: string;
   cardNumber: string | null;
   cardStatus: string | null;
   cardExpiresAt?: string | null;
+}
+
+async function compressHeroSlideFile(file: File): Promise<string> {
+  const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+  if (!allowed.includes(file.type.toLowerCase())) {
+    throw new Error('Formato inválido. Carregue uma fotografia JPEG, PNG ou WebP.');
+  }
+  if (file.size > 8 * 1024 * 1024) {
+    throw new Error('A imagem excede 8MB. Seleccione um ficheiro mais pequeno.');
+  }
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxWidth = 1600;
+        const maxHeight = 900;
+        let { width, height } = img;
+        const ratio = Math.min(maxWidth / width, maxHeight / height, 1);
+        width = Math.round(width * ratio);
+        height = Math.round(height * ratio);
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Não foi possível processar a fotografia.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.85));
+      };
+      img.onerror = () => reject(new Error('Erro ao abrir a fotografia.'));
+      img.src = String(reader.result);
+    };
+    reader.onerror = () => reject(new Error('Erro ao ler o ficheiro.'));
+    reader.readAsDataURL(file);
+  });
 }
 
 interface AdminUserRow {
@@ -127,7 +185,14 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [sosList, setSosList] = useState<SosRecord[]>([]);
   const [membersList, setMembersList] = useState<MemberAdminRow[]>([]);
+  const [selectedCandidate, setSelectedCandidate] = useState<MemberAdminRow | null>(null);
+  const [candidateSaving, setCandidateSaving] = useState(false);
   const [memberSearch, setMemberSearch] = useState('');
+  const [heroSlides, setHeroSlides] = useState<HeroSlideItem[]>(publicData.heroSlides ?? []);
+  const [slideAlt, setSlideAlt] = useState('');
+  const [slideUrl, setSlideUrl] = useState('');
+  const [slideFileData, setSlideFileData] = useState('');
+  const [slideUploading, setSlideUploading] = useState(false);
   const [partnersList, setPartnersList] = useState<PartnerItem[]>([]);
   const [usersList, setUsersList] = useState<AdminUserRow[]>([]);
   const [comms, setComms] = useState<{
@@ -194,13 +259,14 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
   const loadAllAdmin = async () => {
     try {
-      const [ovRes, sosRes, memRes, partRes, usrRes, commRes] = await Promise.all([
+      const [ovRes, sosRes, memRes, partRes, usrRes, commRes, slidesRes] = await Promise.all([
         authFetch('/api/admin/overview'),
         authFetch('/api/admin/support-requests'),
         authFetch(`/api/admin/members${memberSearch ? `?q=${encodeURIComponent(memberSearch)}` : ''}`),
         authFetch('/api/admin/partners'),
         authFetch('/api/admin/users'),
         authFetch('/api/admin/communications'),
+        authFetch('/api/admin/hero-slides'),
       ]);
       if (ovRes.ok) setOverview(await ovRes.json());
       if (sosRes.ok) setSosList((await sosRes.json()).requests ?? []);
@@ -208,6 +274,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       if (partRes.ok) setPartnersList((await partRes.json()).partners ?? []);
       if (usrRes.ok) setUsersList((await usrRes.json()).users ?? []);
       if (commRes.ok) setComms(await commRes.json());
+      if (slidesRes.ok) setHeroSlides((await slidesRes.json()).slides ?? []);
     } catch (err) {
       console.error('Admin load error:', err);
     }
@@ -216,6 +283,16 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   useEffect(() => {
     loadAllAdmin();
   }, [tab]);
+
+  const pendingCandidates = useMemo(() => {
+    return membersList
+      .filter((m) => m.status === 'pendente')
+      .slice()
+      .sort(
+        (a, b) =>
+          new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime(),
+      );
+  }, [membersList]);
 
   const handleSaveSos = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -236,17 +313,86 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   };
 
   const handleMemberStatus = async (membershipId: number, status: string) => {
-    const res = await authFetch(`/api/admin/members/${membershipId}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status }),
-    });
-    if (res.ok) {
-      await loadAllAdmin();
-      showSuccess(`Estado do membro atualizado para "${status}".`);
-    } else {
-      const j = await res.json();
-      setErrorMsg(j.error || 'Sem permissão ou erro na operação.');
+    setCandidateSaving(true);
+    try {
+      const res = await authFetch(`/api/admin/members/${membershipId}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      if (res.ok) {
+        if (selectedCandidate?.membershipId === membershipId) {
+          setSelectedCandidate(null);
+        }
+        await loadAllAdmin();
+        showSuccess(
+          status === 'aprovado'
+            ? 'Membro aceite! Notificação enviada ("O seu pedido foi aceite, aguarde o cartão de membro.").'
+            : `Estado do membro atualizado para "${status}".`,
+        );
+      } else {
+        const j = await res.json();
+        setErrorMsg(j.error || 'Sem permissão ou erro na operação.');
+      }
+    } finally {
+      setCandidateSaving(false);
     }
+  };
+
+  const handleHeroSlideFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setErrorMsg(null);
+    try {
+      const dataUrl = await compressHeroSlideFile(file);
+      setSlideFileData(dataUrl);
+      setSlideUrl('');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao preparar fotografia.');
+    }
+  };
+
+  const handleAddHeroSlide = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const imageSource = slideFileData || slideUrl.trim();
+    if (!imageSource) {
+      setErrorMsg('Carregue uma fotografia do seu dispositivo ou indique um URL HTTPS.');
+      return;
+    }
+    setSlideUploading(true);
+    setErrorMsg(null);
+    try {
+      const res = await authFetch('/api/admin/hero-slides', {
+        method: 'POST',
+        body: JSON.stringify({
+          image: imageSource,
+          alt: slideAlt.trim() || 'Fotografia institucional ORERA',
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setErrorMsg(json.error || 'Erro ao adicionar fotografia ao carrossel.');
+        return;
+      }
+      setSlideAlt('');
+      setSlideUrl('');
+      setSlideFileData('');
+      await Promise.all([loadAllAdmin(), onRefreshPublic()]);
+      showSuccess(json.message || 'Fotografia adicionada ao carrossel.');
+    } finally {
+      setSlideUploading(false);
+    }
+  };
+
+  const handleDeleteHeroSlide = async (id: number) => {
+    const res = await authFetch(`/api/admin/hero-slides/${id}`, { method: 'DELETE' });
+    const json = await res.json();
+    if (!res.ok) {
+      setErrorMsg(json.error || 'Não foi possível remover a fotografia.');
+      return;
+    }
+    await Promise.all([loadAllAdmin(), onRefreshPublic()]);
+    showSuccess(json.message || 'Fotografia removida do carrossel.');
   };
 
   const handleCardStatusToggle = async (membershipId: number, currentCardStatus: string | null) => {
@@ -466,6 +612,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
   const sidebarItems: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
     { id: 'dashboard', label: 'Dashboard', icon: <BarChart3 className="h-4 w-4" /> },
+    { id: 'candidates', label: 'Candidatos a Membro', icon: <UserCheck className="h-4 w-4" /> },
+    { id: 'carousel', label: 'Carrossel Hero', icon: <ImageIcon className="h-4 w-4" /> },
     { id: 'sos', label: 'Pedidos SOS', icon: <ShieldAlert className="h-4 w-4" /> },
     { id: 'members', label: 'Membros', icon: <Users className="h-4 w-4" /> },
     { id: 'partners', label: 'Parceiros', icon: <Building2 className="h-4 w-4" /> },
@@ -579,6 +727,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 >
                   {item.icon}
                   <span>{item.label}</span>
+                  {item.id === 'candidates' && pendingCandidates.length > 0 && (
+                    <span className="ml-auto font-mono text-xs font-bold text-amber-500 tabular-nums">
+                      ({pendingCandidates.length})
+                    </span>
+                  )}
                   {item.id === 'sos' && (overview?.kpis.openSosCount ?? 0) > 0 && (
                     <span className="ml-auto font-mono text-xs font-bold text-red-500 tabular-nums">
                       ({overview?.kpis.openSosCount})
@@ -636,6 +789,289 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     overview.charts.sosByStatus,
                     'bg-red-700',
                   )}
+                </div>
+              </div>
+            )}
+
+            {/* CANDIDATOS A MEMBRO (MINIMALISTA, CRONOLÓGICO) */}
+            {tab === 'candidates' && (
+              <div className="rounded-xl border border-stone-200 bg-white p-6">
+                {selectedCandidate ? (
+                  <div className="space-y-6">
+                    <div className="flex items-center justify-between border-b border-stone-100 pb-4">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCandidate(null)}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4C1D95] hover:underline"
+                      >
+                        <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                        Voltar à lista de candidatos
+                      </button>
+                      {selectedCandidate.createdAt && (
+                        <span className="text-xs text-stone-400 tabular-nums">
+                          Enviado em{' '}
+                          {new Date(selectedCandidate.createdAt).toLocaleString('pt-PT')}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-4">
+                      <div className="h-14 w-14 overflow-hidden rounded-full border border-purple-200 bg-purple-50 flex items-center justify-center shrink-0">
+                        {selectedCandidate.avatarUrl ? (
+                          <img
+                            src={selectedCandidate.avatarUrl}
+                            alt={selectedCandidate.displayName}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <Users className="h-6 w-6 text-[#5B21B6]" aria-hidden="true" />
+                        )}
+                      </div>
+                      <div>
+                        <h2 className="text-xl font-bold text-stone-950">
+                          {selectedCandidate.displayName}
+                        </h2>
+                        <p className="text-xs text-stone-500">
+                          {selectedCandidate.email}
+                        </p>
+                      </div>
+                    </div>
+
+                    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-xl border border-stone-100 bg-[#FAF9FC] p-4 text-sm">
+                      <div>
+                        <dt className="text-xs font-semibold text-stone-500">Modalidade Pretendida</dt>
+                        <dd className="mt-0.5 font-medium text-stone-900 capitalize">
+                          {selectedCandidate.memberType || 'membro'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-semibold text-stone-500">Nº de Celular</dt>
+                        <dd className="mt-0.5 font-mono text-stone-900">
+                          {selectedCandidate.phone || 'Não informado'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-semibold text-stone-500">Província / Distrito</dt>
+                        <dd className="mt-0.5 text-stone-900">
+                          {[selectedCandidate.province, selectedCandidate.district]
+                            .filter(Boolean)
+                            .join(' · ') || 'Não informado'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs font-semibold text-stone-500">Consentimento Fotográfico / Menor</dt>
+                        <dd className="mt-0.5 text-stone-900">
+                          {selectedCandidate.photoConsent ? 'Imagem autorizada' : 'Sem autorização de imagem'}
+                          {selectedCandidate.isMinor
+                            ? selectedCandidate.guardianConsent
+                              ? ' · Menor (encarregado verificado)'
+                              : ' · Menor de 18 anos'
+                            : ''}
+                        </dd>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <dt className="text-xs font-semibold text-stone-500">Motivação para Aderir</dt>
+                        <dd className="mt-1 whitespace-pre-line text-stone-800 leading-relaxed">
+                          {selectedCandidate.motivation || 'Sem motivação registada.'}
+                        </dd>
+                      </div>
+                      {selectedCandidate.skills && (
+                        <div className="sm:col-span-2">
+                          <dt className="text-xs font-semibold text-stone-500">Competências &amp; Disponibilidade</dt>
+                          <dd className="mt-1 text-stone-800">{selectedCandidate.skills}</dd>
+                        </div>
+                      )}
+                      {selectedCandidate.bio && (
+                        <div className="sm:col-span-2">
+                          <dt className="text-xs font-semibold text-stone-500">Apresentação</dt>
+                          <dd className="mt-1 text-stone-800">{selectedCandidate.bio}</dd>
+                        </div>
+                      )}
+                    </dl>
+
+                    <div className="flex flex-wrap items-center justify-end gap-3 border-t border-stone-100 pt-4">
+                      <button
+                        type="button"
+                        disabled={candidateSaving}
+                        onClick={() => handleMemberStatus(selectedCandidate.membershipId, 'rejeitado')}
+                        className="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-5 py-2.5 text-sm font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                      >
+                        <XCircle className="h-4 w-4" aria-hidden="true" />
+                        Rejeitar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={candidateSaving}
+                        onClick={() => handleMemberStatus(selectedCandidate.membershipId, 'aprovado')}
+                        className="inline-flex items-center gap-2 rounded-lg bg-[#4C1D95] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#3B0764] disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                        Aceitar Membro
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    <div>
+                      <h2 className="text-lg font-semibold text-stone-950">Candidatos a Membro</h2>
+                      <p className="mt-0.5 text-xs text-stone-500">
+                        Candidaturas pendentes por ordem cronológica de envio. Clique num nome para analisar e decidir.
+                      </p>
+                    </div>
+
+                    {pendingCandidates.length === 0 ? (
+                      <p className="py-10 text-center text-sm text-stone-500">
+                        Não existem candidatos pendentes neste momento.
+                      </p>
+                    ) : (
+                      <ol className="divide-y divide-stone-100 rounded-xl border border-stone-200 bg-white">
+                        {pendingCandidates.map((candidate) => (
+                          <li key={candidate.membershipId}>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedCandidate(candidate)}
+                              className="w-full px-4 py-3.5 text-left text-sm font-medium text-stone-900 hover:bg-purple-50/70 transition-colors"
+                            >
+                              {candidate.displayName}
+                            </button>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* CARROSSEL HERO (UPLOAD & GESTÃO DE FOTOS) */}
+            {tab === 'carousel' && (
+              <div className="space-y-6">
+                <form
+                  onSubmit={handleAddHeroSlide}
+                  className="rounded-xl border border-stone-200 bg-white p-6 space-y-4"
+                >
+                  <div>
+                    <h2 className="text-lg font-semibold text-stone-950">
+                      Carrossel da Página Inicial (Transição Automática a cada 10s)
+                    </h2>
+                    <p className="text-xs text-stone-500 mt-0.5">
+                      Carregue fotografias ou remova imagens exibidas no fundo do banner principal da ORERA.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1.5">
+                        Carregar Fotografia do Dispositivo
+                      </label>
+                      <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-purple-300 bg-[#FAF7FF] px-4 py-3 text-xs font-semibold text-[#4C1D95] hover:bg-purple-50 transition-colors">
+                        <Upload className="h-4 w-4" aria-hidden="true" />
+                        <span>
+                          {slideFileData ? 'Fotografia pronta a publicar' : 'Seleccionar imagem (JPEG, PNG, WebP)'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={handleHeroSlideFileSelect}
+                          className="sr-only"
+                        />
+                      </label>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1.5">
+                        Ou colar URL externo (HTTPS)
+                      </label>
+                      <input
+                        type="url"
+                        value={slideUrl}
+                        onChange={(e) => {
+                          setSlideUrl(e.target.value);
+                          if (e.target.value) setSlideFileData('');
+                        }}
+                        placeholder="https://..."
+                        className="w-full rounded-lg border border-stone-300 px-3 py-2.5 text-sm"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-stone-700 mb-1">
+                      Descrição da Fotografia (Acessibilidade)
+                    </label>
+                    <input
+                      type="text"
+                      value={slideAlt}
+                      onChange={(e) => setSlideAlt(e.target.value)}
+                      placeholder="Ex.: Encontro comunitário de liderança feminina ORERA"
+                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+
+                  {slideFileData && (
+                    <div className="relative h-36 w-full max-w-sm overflow-hidden rounded-xl border border-purple-200">
+                      <img
+                        src={slideFileData}
+                        alt="Pré-visualização do banner"
+                        className="h-full w-full object-cover"
+                      />
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={slideUploading || (!slideFileData && !slideUrl.trim())}
+                    className="inline-flex items-center gap-2 rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#3B0764] disabled:opacity-50"
+                  >
+                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                    {slideUploading ? 'A guardar...' : 'Adicionar Fotografia ao Carrossel'}
+                  </button>
+                </form>
+
+                <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+                  <h3 className="text-base font-semibold text-stone-950">
+                    Fotografias Activas no Carrossel ({heroSlides.length})
+                  </h3>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {heroSlides.map((slide, index) => (
+                      <div
+                        key={slide.id}
+                        className="overflow-hidden rounded-xl border border-stone-200 bg-[#FAF9FC]"
+                      >
+                        <div className="aspect-[16/9] w-full overflow-hidden bg-purple-100">
+                          <img
+                            src={resolveAssetUrl(slide.image)}
+                            alt={slide.alt}
+                            className="h-full w-full object-cover"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between gap-3 p-3">
+                          <div className="min-w-0">
+                            <p className="text-[11px] font-bold uppercase text-[#5B21B6]">
+                              Slide #{index + 1}
+                            </p>
+                            <p className="truncate text-xs text-stone-700">{slide.alt}</p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={heroSlides.length <= 1}
+                            onClick={() => handleDeleteHeroSlide(slide.id)}
+                            title={
+                              heroSlides.length <= 1
+                                ? 'Mantenha pelo menos 1 foto no carrossel'
+                                : 'Remover fotografia do carrossel'
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-40 shrink-0"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            Remover
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}

@@ -19,6 +19,7 @@ async function ensureRuntimeSchema(): Promise<void> {
     const pool = createPool();
     await pool.query(`
       ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_completed boolean NOT NULL DEFAULT false;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS welcome_email_sent boolean NOT NULL DEFAULT false;
       CREATE TABLE IF NOT EXISTS publication_views (
         id serial PRIMARY KEY,
         entity_type varchar(24) NOT NULL,
@@ -341,6 +342,46 @@ async function runSeed(): Promise<void> {
           caption: 'Intervenção comunitária sobre igualdade e participação cívica (demonstração).',
           hasConsent: true,
           isDemo: true,
+        },
+        {
+          title: 'Raparigas e jovens mulheres reunidas em acção comunitária pela ORERA',
+          album: 'Carrossel Hero',
+          category: 'Carrossel Hero',
+          mediaType: 'image',
+          mediaUrl: 'src/assets/images/hero_orera_community_1797338954566.jpg',
+          caption: 'Imagem principal do banner inicial',
+          hasConsent: true,
+          isDemo: false,
+        },
+        {
+          title: 'Actividades educativas e mentoria comunitária para raparigas',
+          album: 'Carrossel Hero',
+          category: 'Carrossel Hero',
+          mediaType: 'image',
+          mediaUrl: 'src/assets/images/project_education_girls_1797338954458.jpg',
+          caption: 'Mentoria e capacitação escolar',
+          hasConsent: true,
+          isDemo: false,
+        },
+        {
+          title: 'Acolhimento seguro, escuta activa e apoio comunitário da ORERA',
+          album: 'Carrossel Hero',
+          category: 'Carrossel Hero',
+          mediaType: 'image',
+          mediaUrl: 'src/assets/images/project_protection_support_1797338956726.jpg',
+          caption: 'Protecção e apoio psicossocial',
+          hasConsent: true,
+          isDemo: false,
+        },
+        {
+          title: 'Mobilização comunitária, liderança e cidadania juvenil da ORERA',
+          album: 'Carrossel Hero',
+          category: 'Carrossel Hero',
+          mediaType: 'image',
+          mediaUrl: 'src/assets/images/news_leadership_forum_1797338957356.jpg',
+          caption: 'Liderança juvenil e cidadania',
+          hasConsent: true,
+          isDemo: false,
         },
       ]);
     }

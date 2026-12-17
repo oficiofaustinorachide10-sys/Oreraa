@@ -158,6 +158,13 @@ export interface GalleryItem {
   isDemo: boolean;
 }
 
+export interface HeroSlideItem {
+  id: number;
+  image: string;
+  alt: string;
+  caption?: string;
+}
+
 export interface DocumentItem {
   id: number;
   title: string;
@@ -237,6 +244,7 @@ export interface PublicBootstrapData {
   events: EventItem[];
   partners: PartnerItem[];
   gallery: GalleryItem[];
+  heroSlides?: HeroSlideItem[];
   documents: DocumentItem[];
   announcements: AnnouncementItem[];
   activeMembersCount?: number;

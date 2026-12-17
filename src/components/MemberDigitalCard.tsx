@@ -27,11 +27,12 @@ interface MemberDigitalCardProps {
   onRequestMembership?: () => void;
 }
 
-function formatMemberCategory(memberType?: string | null, role?: string | null): string {
-  if (role === 'superadministrador' || role === 'administrador') return 'Direcção / Admin';
-  if (role === 'coordenador') return 'Coordenação';
-  if (role === 'editor') return 'Comunicação';
-  if (memberType === 'voluntario' || role === 'voluntario') return 'Voluntária';
+function formatMemberCategory(
+  memberType?: string | null,
+  role?: string | null,
+): 'Administrador' | 'Líder' | 'Efectivo' {
+  if (role === 'superadministrador' || role === 'administrador') return 'Administrador';
+  if (role === 'coordenador' || role === 'editor' || memberType === 'lider') return 'Líder';
   return 'Efectivo';
 }
 
@@ -121,7 +122,7 @@ export const MemberDigitalCard: React.FC<MemberDigitalCardProps> = ({
     setDownloading(true);
     try {
       const width = 1200;
-      const singleHeight = 720;
+      const singleHeight = 771;
       const gap = 36;
       const totalHeight = singleHeight * 2 + gap;
 
@@ -450,8 +451,8 @@ export const MemberDigitalCard: React.FC<MemberDigitalCardProps> = ({
           </div>
           <p className="text-xs text-stone-500">
             {isApproved
-              ? 'Cartão oficial ORERA emitido com número único, validade e verificação pública via QR Code.'
-              : 'Pré-visualização oficial do cartão ORERA. Os dados pessoais serão preenchidos automaticamente após a aprovação da candidatura.'}
+              ? 'Cartão oficial ORERA (formato ISO ID-1 · 85,60 × 53,98 mm) com número único, validade e verificação pública via QR Code.'
+              : 'Pré-visualização oficial do cartão ORERA (85,60 × 53,98 mm). Os dados pessoais serão preenchidos automaticamente após a aprovação da candidatura.'}
           </p>
         </div>
 
@@ -525,13 +526,13 @@ export const MemberDigitalCard: React.FC<MemberDigitalCardProps> = ({
         </div>
       )}
 
-      {/* CARD STACK: FRENTE + VERSO */}
-      <div className="mx-auto max-w-[700px] space-y-6">
+      {/* CARD STACK: FRENTE + VERSO (ISO CR80/ID-1 · 85,60 × 53,98 mm) */}
+      <div className="mx-auto max-w-[680px] space-y-6">
         {/* ==================== FRENTE DO CARTÃO ==================== */}
         <div className="space-y-2">
           <div className="flex items-center justify-between px-1 no-print">
             <span className="text-[11px] font-bold uppercase tracking-wider text-[#4C1D95]">
-              Frente do Cartão
+              Frente do Cartão (85,60 × 53,98 mm)
             </span>
             <span
               className={`text-[11px] font-bold ${
@@ -544,7 +545,7 @@ export const MemberDigitalCard: React.FC<MemberDigitalCardProps> = ({
 
           <div
             aria-label="Frente do Cartão Digital de Membro ORERA"
-            className="relative overflow-hidden rounded-[24px] border border-purple-200/90 bg-gradient-to-br from-white via-[#FAF6FF] to-[#EFE5FF] shadow-xl select-none"
+            className="orera-id-card relative overflow-hidden rounded-[22px] border border-purple-200/90 bg-gradient-to-br from-white via-[#FAF6FF] to-[#EFE5FF] shadow-xl select-none sm:aspect-[85.6/53.98] flex flex-col justify-between"
           >
             {/* Right decorative purple curved ribbons */}
             <svg
@@ -573,7 +574,7 @@ export const MemberDigitalCard: React.FC<MemberDigitalCardProps> = ({
               </defs>
             </svg>
 
-            <div className="relative z-10 px-4 pt-4 pb-12 sm:px-6 sm:pt-5 sm:pb-14">
+            <div className="relative z-10 flex-1 px-4 pt-3.5 pb-11 sm:px-5 sm:pt-4 sm:pb-12 flex flex-col justify-center">
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-stretch">
                 {/* Left Column: Emblem + Motto */}
                 <div className="sm:col-span-4 flex flex-col items-center justify-between sm:border-r border-[#5B21B6]/35 sm:pr-4 py-1">
@@ -790,14 +791,14 @@ export const MemberDigitalCard: React.FC<MemberDigitalCardProps> = ({
         <div className="space-y-2">
           <div className="flex items-center justify-between px-1 no-print">
             <span className="text-[11px] font-bold uppercase tracking-wider text-[#4C1D95]">
-              Verso do Cartão
+              Verso do Cartão (85,60 × 53,98 mm)
             </span>
             <span className="text-[11px] text-stone-500">Instruções de Uso &amp; Contactos Oficiais</span>
           </div>
 
           <div
             aria-label="Verso do Cartão Digital de Membro ORERA"
-            className="relative overflow-hidden rounded-[24px] border border-purple-200/90 bg-gradient-to-br from-white via-[#FAF6FF] to-[#EFE5FF] shadow-xl select-none"
+            className="orera-id-card relative overflow-hidden rounded-[22px] border border-purple-200/90 bg-gradient-to-br from-white via-[#FAF6FF] to-[#EFE5FF] shadow-xl select-none sm:aspect-[85.6/53.98] flex flex-col justify-between"
           >
             {/* Subtle corner wave accents */}
             <svg

@@ -20,6 +20,7 @@ import {
   Share2,
   ShieldAlert,
   Target,
+  User,
   Users,
   X,
   ZoomIn,
@@ -53,25 +54,30 @@ interface PublicPortalProps {
   onNavigate: (page: PublicPage) => void;
   onOpenSOS: () => void;
   onOpenAuth: () => void;
+  onOpenProfile: () => void;
   onRefreshPublic: () => Promise<void>;
 }
 
 const HERO_CAROUSEL_INTERVAL_MS = 10_000;
 
-const HERO_SLIDES = [
+const DEFAULT_HERO_SLIDES = [
   {
+    id: -1,
     image: 'src/assets/images/hero_orera_community_1797338954566.jpg',
     alt: 'Raparigas e jovens mulheres reunidas em acção comunitária pela ORERA',
   },
   {
+    id: -2,
     image: 'src/assets/images/project_education_girls_1797338954458.jpg',
     alt: 'Actividades educativas e mentoria comunitária para raparigas',
   },
   {
+    id: -3,
     image: 'src/assets/images/project_protection_support_1797338956726.jpg',
     alt: 'Acolhimento seguro, escuta activa e apoio comunitário da ORERA',
   },
   {
+    id: -4,
     image: 'src/assets/images/news_leadership_forum_1797338957356.jpg',
     alt: 'Mobilização comunitária, liderança e cidadania juvenil da ORERA',
   },
@@ -86,20 +92,36 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
   onNavigate,
   onOpenSOS,
   onOpenAuth,
+  onOpenProfile,
   onRefreshPublic,
 }) => {
   const settings = data.settings;
 
+  const heroSlides = useMemo(
+    () =>
+      data.heroSlides && data.heroSlides.length > 0
+        ? data.heroSlides
+        : DEFAULT_HERO_SLIDES,
+    [data.heroSlides],
+  );
+
   // Hero background carousel (auto-rotates every 10 seconds)
   const [heroSlideIdx, setHeroSlideIdx] = useState(0);
+  const safeSlideIdx = heroSlides.length > 0 ? heroSlideIdx % heroSlides.length : 0;
 
   useEffect(() => {
-    if (activePage !== 'home' || HERO_SLIDES.length <= 1) return;
+    if (heroSlideIdx >= heroSlides.length && heroSlides.length > 0) {
+      setHeroSlideIdx(0);
+    }
+  }, [heroSlideIdx, heroSlides.length]);
+
+  useEffect(() => {
+    if (activePage !== 'home' || heroSlides.length <= 1) return;
     const timer = window.setInterval(() => {
-      setHeroSlideIdx((prev) => (prev + 1) % HERO_SLIDES.length);
+      setHeroSlideIdx((prev) => (prev + 1) % heroSlides.length);
     }, HERO_CAROUSEL_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [activePage, heroSlideIdx]);
+  }, [activePage, heroSlides.length]);
 
   // Lightbox & inline card interaction states
   const [lightboxImage, setLightboxImage] = useState<LightboxImageItem | null>(null);
@@ -434,7 +456,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     }
   };
 
-  const activeSlide = HERO_SLIDES[heroSlideIdx] ?? HERO_SLIDES[0];
+  const activeSlide = heroSlides[safeSlideIdx] ?? heroSlides[0];
 
   return (
     <div className="pt-[84px] bg-white">
@@ -447,14 +469,14 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
           <section className="relative overflow-hidden bg-[#3B0764] min-h-[540px] sm:min-h-[580px] lg:min-h-[615px] flex items-center">
             {/* Background Media Layer (Auto-rotating 10s cross-fade carousel) */}
             <div className="absolute inset-0">
-              {HERO_SLIDES.map((slide, idx) => (
+              {heroSlides.map((slide, idx) => (
                 <img
-                  key={slide.image}
+                  key={`${slide.id}-${idx}`}
                   src={resolveAssetUrl(slide.image)}
                   alt={slide.alt}
-                  aria-hidden={heroSlideIdx !== idx}
+                  aria-hidden={safeSlideIdx !== idx}
                   className={`absolute inset-0 h-full w-full object-cover object-center transition-opacity duration-1000 ease-in-out ${
-                    heroSlideIdx === idx ? 'opacity-100' : 'opacity-0'
+                    safeSlideIdx === idx ? 'opacity-100' : 'opacity-0'
                   }`}
                 />
               ))}
@@ -517,14 +539,39 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                     <ArrowRight className="h-4 w-4" aria-hidden="true" />
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={onOpenAuth}
-                    className="inline-flex items-center gap-2 rounded-full border border-white/85 bg-[#4C1D95]/35 px-6 py-3 text-xs font-bold uppercase tracking-wider text-white backdrop-blur-sm hover:bg-[#4C1D95]/65 transition-all whitespace-nowrap shrink-0"
-                  >
-                    <Users className="h-4 w-4" aria-hidden="true" />
-                    <span>JUNTE-SE À NOSSA REDE</span>
-                  </button>
+                  {session ? (
+                    <button
+                      type="button"
+                      onClick={onOpenProfile}
+                      title="Abrir o meu perfil ORERA"
+                      className="inline-flex items-center gap-2.5 rounded-full border border-white/85 bg-[#4C1D95]/55 pl-2 pr-5 py-1.5 text-xs font-bold text-white backdrop-blur-sm hover:bg-[#4C1D95]/80 transition-all whitespace-nowrap shrink-0 shadow-md"
+                    >
+                      <span className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full bg-white/25 ring-2 ring-white/75 shrink-0">
+                        {session.user.avatarUrl ? (
+                          <img
+                            src={session.user.avatarUrl}
+                            alt={session.user.displayName}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <User className="h-4 w-4 text-white" aria-hidden="true" />
+                        )}
+                      </span>
+                      <span className="max-w-[200px] truncate text-sm font-bold tracking-normal">
+                        {session.user.displayName}
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onOpenAuth}
+                      className="inline-flex items-center gap-2 rounded-full border border-white/85 bg-[#4C1D95]/35 px-6 py-3 text-xs font-bold uppercase tracking-wider text-white backdrop-blur-sm hover:bg-[#4C1D95]/65 transition-all whitespace-nowrap shrink-0"
+                    >
+                      <Users className="h-4 w-4" aria-hidden="true" />
+                      <span>JUNTE-SE À NOSSA REDE</span>
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -535,15 +582,15 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
               role="tablist"
               aria-label="Diapositivos do banner institucional"
             >
-              {HERO_SLIDES.map((slide, idx) => (
+              {heroSlides.map((slide, idx) => (
                 <button
-                  key={slide.image}
+                  key={`${slide.id}-${idx}`}
                   type="button"
                   onClick={() => setHeroSlideIdx(idx)}
                   aria-label={`Ver imagem ${idx + 1} do banner`}
-                  aria-selected={heroSlideIdx === idx}
+                  aria-selected={safeSlideIdx === idx}
                   className={`h-2.5 rounded-full transition-all ${
-                    heroSlideIdx === idx ? 'w-3 bg-white' : 'w-2.5 bg-white/50 hover:bg-white/80'
+                    safeSlideIdx === idx ? 'w-3 bg-white' : 'w-2.5 bg-white/50 hover:bg-white/80'
                   }`}
                 />
               ))}

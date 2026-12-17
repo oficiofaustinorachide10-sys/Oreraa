@@ -24,6 +24,7 @@ export const users = pgTable('users', {
   isMinor: boolean('is_minor').notNull().default(false),
   guardianConsent: boolean('guardian_consent').notNull().default(false),
   profileCompleted: boolean('profile_completed').notNull().default(false),
+  welcomeEmailSent: boolean('welcome_email_sent').notNull().default(false),
   notificationPrefs: jsonb('notification_prefs').$type<{
     emailAlerts: boolean;
     eventAlerts: boolean;

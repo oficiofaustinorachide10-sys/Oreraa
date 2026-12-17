@@ -35,6 +35,7 @@ export interface DbUser {
   isMinor: boolean;
   guardianConsent: boolean;
   profileCompleted: boolean;
+  welcomeEmailSent: boolean;
   notificationPrefs: {
     emailAlerts: boolean;
     eventAlerts: boolean;
