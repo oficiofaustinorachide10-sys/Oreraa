@@ -10,10 +10,11 @@ export type PublicPage =
   | 'news'
   | 'events'
   | 'gallery'
-  | 'partners'
+  | 'support'
+  | 'companies'
   | 'contact';
 
-export type WorkspaceArea = 'public' | 'member' | 'partner' | 'admin';
+export type WorkspaceArea = 'public' | 'member' | 'admin';
 
 interface HeaderProps {
   activeArea: WorkspaceArea;
@@ -38,7 +39,7 @@ const NAV_ITEMS: Array<{ id: PublicPage; label: string }> = [
   { id: 'news', label: 'Notícias' },
   { id: 'events', label: 'Eventos' },
   { id: 'gallery', label: 'Galeria' },
-  { id: 'partners', label: 'Parceiros' },
+  { id: 'support', label: 'Apoiar a ORERA' },
   { id: 'contact', label: 'Contactos' },
 ];
 
@@ -94,8 +95,6 @@ export const Header: React.FC<HeaderProps> = ({
     const role = session.user.role;
     if (['administrador', 'superadministrador', 'coordenador', 'editor'].includes(role)) {
       onSelectArea('admin');
-    } else if (role === 'parceiro') {
-      onSelectArea('partner');
     } else {
       onSelectArea('member');
     }

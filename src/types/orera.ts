@@ -8,6 +8,17 @@ export type AppRole =
   | 'administrador'
   | 'superadministrador';
 
+export interface SupportConfig {
+  title: string;
+  subtitle: string;
+  institutionalText: string;
+  materialText: string;
+  technicalText: string;
+  volunteerEnabled: boolean;
+  volunteerText: string;
+  contactNote: string;
+}
+
 export interface OrganizationSettings {
   id: number;
   key: string;
@@ -31,6 +42,7 @@ export interface OrganizationSettings {
     instagram?: string;
     linkedin?: string;
   };
+  supportConfigJson?: SupportConfig | null;
   footerNote: string;
 }
 
@@ -55,6 +67,9 @@ export interface PublicationComment {
   authorName: string;
   authorAvatar: string | null;
   content: string;
+  status?: string;
+  editedAt?: string | null;
+  editHistoryJson?: Array<{ content: string; editedAt: string }> | null;
   createdAt: string;
 }
 
@@ -146,6 +161,127 @@ export interface PartnerItem {
   isDemo: boolean;
 }
 
+export interface SupportingCompany {
+  id: number;
+  name: string;
+  logoUrl: string | null;
+  description: string;
+  website: string | null;
+  supportType: string;
+  isActive: boolean;
+  createdAt?: string;
+}
+
+export interface ResponsibleEntity {
+  id: number;
+  photoUrl: string | null;
+  fullName: string;
+  roleTitle: string;
+  biography: string;
+  responsibilityArea: string;
+  displayOrder: number;
+  isActive: boolean;
+  createdAt?: string;
+}
+
+export interface ContentRevisionItem {
+  id: number;
+  entityType: string;
+  entityId: string;
+  action: string;
+  summary: string;
+  snapshotJson: Record<string, unknown> | null;
+  actorEmail: string;
+  actorRole: string;
+  createdAt: string;
+}
+
+export interface ChatGroupItem {
+  id: number;
+  name: string;
+  description: string;
+  isPrivate: boolean;
+  createdBy: number | null;
+  memberCount?: number;
+  lastMessage?: string | null;
+  lastMessageAt?: string | null;
+  unreadCount?: number;
+  createdAt: string;
+}
+
+export interface ChatGroupMemberItem {
+  id: number;
+  groupId: number;
+  userId: number;
+  groupRole: string;
+  displayName: string;
+  avatarUrl: string | null;
+  role: string;
+  joinedAt: string;
+}
+
+export interface ChatMessageItem {
+  id: number;
+  groupId: number;
+  senderId: number;
+  senderName: string;
+  senderAvatar: string | null;
+  senderRole: string;
+  replyToId: number | null;
+  replyToPreview?: { senderName: string; content: string } | null;
+  content: string;
+  attachmentUrl: string | null;
+  attachmentType: string | null;
+  attachmentName: string | null;
+  moderationStatus: string;
+  moderationReason: string | null;
+  isHidden: boolean;
+  createdAt: string;
+}
+
+export interface ModerationCaseItem {
+  id: number;
+  targetUserId: number;
+  targetUserName?: string;
+  targetUserEmail?: string;
+  messageId: number | null;
+  messageContent?: string | null;
+  commentId: number | null;
+  aiStatus: string;
+  aiRiskScore: number;
+  aiAnalysis: string;
+  humanDecision: string | null;
+  actionTaken: string | null;
+  appealText: string | null;
+  appealStatus: string | null;
+  reviewedBy: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EmailLogItem {
+  id: number;
+  userId: number | null;
+  recipientEmail: string;
+  template: string;
+  subject: string;
+  status: string;
+  provider: string;
+  errorMessage: string | null;
+  sentAt: string | null;
+  createdAt: string;
+}
+
+export interface AiAuditLogItem {
+  id: number;
+  actorEmail: string;
+  mode: string;
+  prompt: string;
+  responseSummary: string;
+  justification: string | null;
+  createdAt: string;
+}
+
 export interface GalleryItem {
   id: number;
   title: string;
@@ -200,6 +336,10 @@ export interface UserProfile {
   isMinor: boolean;
   guardianConsent: boolean;
   profileCompleted?: boolean;
+  adminWelcomeSeen?: boolean;
+  notificationPermissionStatus?: string;
+  chatRestrictedUntil?: string | null;
+  chatSuspendedReason?: string | null;
   notificationPrefs: {
     emailAlerts: boolean;
     eventAlerts: boolean;
@@ -234,6 +374,7 @@ export interface SessionData {
   unreadNotifications: number;
   needsDisplayNameSetup?: boolean;
   isReturningUser?: boolean;
+  needsAdminWelcome?: boolean;
 }
 
 export interface PublicBootstrapData {
@@ -243,6 +384,9 @@ export interface PublicBootstrapData {
   news: NewsItem[];
   events: EventItem[];
   partners: PartnerItem[];
+  supportingCompanies?: SupportingCompany[];
+  responsibleEntities?: ResponsibleEntity[];
+  supportConfig?: SupportConfig | null;
   gallery: GalleryItem[];
   heroSlides?: HeroSlideItem[];
   documents: DocumentItem[];

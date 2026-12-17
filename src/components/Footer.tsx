@@ -124,10 +124,19 @@ export const Footer: React.FC<FooterProps> = ({
               <li>
                 <button
                   type="button"
-                  onClick={() => go('partners')}
+                  onClick={() => go('support')}
                   className="hover:text-[#5B21B6] transition-colors"
                 >
-                  Parceiros Institucionais
+                  Apoiar a ORERA
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => go('companies')}
+                  className="hover:text-[#5B21B6] transition-colors"
+                >
+                  Empresas que Apoiam a ORERA
                 </button>
               </li>
               <li>

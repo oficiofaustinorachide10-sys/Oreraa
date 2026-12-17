@@ -15,10 +15,12 @@ import {
   ShieldAlert,
   Trash2,
   User,
+  Users,
 } from 'lucide-react';
 import { authFetch, getCurrentAuthUser, logOut } from '../lib/authClient';
 import { saveSupabaseProfileDetails } from '../lib/supabaseData';
 import { MemberDigitalCard } from './MemberDigitalCard';
+import { CommunityChat } from './CommunityChat';
 import type {
   ActivityItem,
   AnnouncementItem,
@@ -31,6 +33,7 @@ import type { WorkspaceArea } from './Header';
 
 type MemberTab =
   | 'overview'
+  | 'community'
   | 'profile'
   | 'card'
   | 'activities'
@@ -280,7 +283,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('/api/messages', {
+    const res = await authFetch('./api/messages', {
       method: 'POST',
       body: JSON.stringify({ recipientRole: 'coordenacao', subject: msgSubject, body: msgBody }),
     });
@@ -294,7 +297,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
 
   const handleSendSuggestion = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('/api/suggestions', {
+    const res = await authFetch('./api/suggestions', {
       method: 'POST',
       body: JSON.stringify({ category: sugCategory, title: sugTitle, description: sugDesc }),
     });
@@ -307,13 +310,14 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   };
 
   const handleReadNotification = async (id: number) => {
-    await authFetch(`/api/notifications/${id}/read`, { method: 'PATCH' });
+    await authFetch(`./api/notifications/${id}/read`, { method: 'PATCH' });
     await loadDashboard();
     await onSessionRefresh();
   };
 
   const menuItems: Array<{ id: MemberTab; label: string; icon: React.ReactNode }> = [
     { id: 'overview', label: 'Visão Geral', icon: <LayoutDashboard className="h-4 w-4" /> },
+    { id: 'community', label: 'Comunidade (Chat)', icon: <Users className="h-4 w-4" /> },
     { id: 'profile', label: 'Meu Perfil', icon: <User className="h-4 w-4" /> },
     { id: 'card', label: 'Meu Cartão', icon: <CreditCard className="h-4 w-4" /> },
     { id: 'activities', label: 'Actividades', icon: <BookOpen className="h-4 w-4" /> },
@@ -367,15 +371,6 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
             >
               Portal Público
             </button>
-            {(session.partner || session.user.role === 'parceiro') && (
-              <button
-                type="button"
-                onClick={() => onSelectArea('partner')}
-                className="rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50"
-              >
-                Área de Parceiros
-              </button>
-            )}
             {isStaff && (
               <button
                 type="button"
@@ -520,6 +515,9 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                     )}
                   </div>
                 )}
+
+                {/* COMUNIDADE ORERA — CHAT PRIVADO */}
+                {tab === 'community' && <CommunityChat session={session} />}
 
                 {/* MEU PERFIL */}
                 {tab === 'profile' && (

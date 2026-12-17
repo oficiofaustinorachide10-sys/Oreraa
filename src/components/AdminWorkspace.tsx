@@ -1,52 +1,104 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
   BarChart3,
+  Bot,
   Building2,
   Calendar,
   CheckCircle2,
+  Clock,
+  CreditCard,
   Download,
+  Eye,
   FileText,
   FolderKanban,
+  HeartHandshake,
+  History,
   Image as ImageIcon,
+  Lock,
   LogOut,
+  Mail,
+  MessageCircleWarning,
   MessageSquare,
   Newspaper,
   Printer,
+  RefreshCw,
+  Send,
   Settings,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
+  Star,
   Trash2,
   Upload,
   UserCheck,
   Users,
+  UsersRound,
   XCircle,
 } from 'lucide-react';
 import { authFetch, logOut } from '../lib/authClient';
 import { resolveAssetUrl } from '../lib/assets';
 import type {
+  AiAuditLogItem,
+  ChatGroupItem,
+  ContentRevisionItem,
+  EmailLogItem,
   HeroSlideItem,
+  ModerationCaseItem,
   OrganizationSettings,
-  PartnerItem,
   PublicBootstrapData,
+  ResponsibleEntity,
   SessionData,
+  SupportConfig,
+  SupportingCompany,
 } from '../types/orera';
 import type { WorkspaceArea } from './Header';
 
 type AdminTab =
-  | 'dashboard'
-  | 'candidates'
-  | 'carousel'
-  | 'sos'
-  | 'members'
-  | 'partners'
+  // DASHBOARD
+  | 'overview'
+  | 'kpis'
+  | 'recent'
+  // MONITORIZAÇÃO
+  | 'mon_publications'
+  | 'mon_comments'
+  | 'mon_stars'
+  | 'mon_members'
+  | 'mon_revisions'
+  | 'mon_audit'
+  // ORERA AI
+  | 'ai_assistant'
+  | 'ai_insights'
+  | 'ai_alerts'
+  | 'ai_reports'
+  // COMUNIDADE
+  | 'comm_groups'
+  | 'comm_messages'
+  | 'comm_reports'
+  | 'comm_moderation'
+  // CONTEÚDOS
+  | 'news'
   | 'projects'
-  | 'content'
   | 'events'
-  | 'communications'
-  | 'reports'
+  | 'gallery'
+  | 'carousel'
+  | 'documents'
+  // GESTÃO INSTITUCIONAL
+  | 'candidates'
+  | 'members'
+  | 'companies'
+  | 'entities'
+  | 'activities'
+  | 'sos'
+  | 'support_page'
+  // CONFIGURAÇÕES
+  | 'users'
   | 'rbac'
+  | 'notifications_comms'
+  | 'emails'
+  | 'security'
   | 'settings';
 
 interface AdminOverview {
@@ -108,10 +160,102 @@ interface MemberAdminRow {
   cardExpiresAt?: string | null;
 }
 
-async function compressHeroSlideFile(file: File): Promise<string> {
+interface MonitoringPayload {
+  users: Array<{
+    id: number;
+    displayName: string;
+    email: string;
+    role: string;
+    profileCompleted: boolean;
+    notificationPermissionStatus: string;
+    welcomeEmailSent: boolean;
+    chatRestrictedUntil: string | null;
+    createdAt: string;
+  }>;
+  publications: {
+    news: Array<{ id: number; title: string; category: string; publishedAt: string; status: string }>;
+    projects: Array<{ id: number; title: string; category: string; status: string; location: string }>;
+    events: Array<{ id: number; title: string; eventDate: string; status: string; location: string }>;
+    views: Array<{ entityType: string; entityId: number; viewsCount: number }>;
+  };
+  comments: Array<{
+    id: number;
+    entityType: string;
+    entityId: number;
+    authorName: string;
+    content: string;
+    status?: string;
+    editedAt?: string | null;
+    createdAt: string;
+  }>;
+  stars: Array<{
+    id: number;
+    entityType: string;
+    entityId: number;
+    userId: number;
+    userName: string;
+    userEmail: string;
+    rating: number;
+    updatedAt: string;
+  }>;
+  revisions: ContentRevisionItem[];
+  auditLogs: Array<{
+    id: number;
+    actorEmail: string;
+    actorRole: string;
+    action: string;
+    entityType: string;
+    details: string | null;
+    createdAt: string;
+  }>;
+}
+
+interface ModerationPayload {
+  cases: ModerationCaseItem[];
+  reports: Array<{
+    id: number;
+    messageId: number;
+    reporterId: number;
+    reporterName: string;
+    messageContent: string;
+    reason: string;
+    status: string;
+    createdAt: string;
+  }>;
+  groups: ChatGroupItem[];
+  recentMessages: Array<{
+    id: number;
+    groupId: number;
+    senderId: number;
+    senderName: string;
+    content: string;
+    moderationStatus: string;
+    isHidden: boolean;
+    createdAt: string;
+  }>;
+}
+
+interface AiInsightsPayload {
+  snapshot: {
+    kpis: Record<string, number>;
+    pendingCandidatesCount: number;
+    openSosCount: number;
+    recentEmailFailures: Array<{ recipientEmail: string; errorMessage: string | null; createdAt: string }>;
+    openModerationCases: Array<{
+      id: number;
+      aiStatus: string;
+      aiRiskScore: number;
+      aiAnalysis: string;
+      appealText: string | null;
+    }>;
+  };
+  aiLogs: AiAuditLogItem[];
+}
+
+async function compressImageFile(file: File, maxW = 1600, maxH = 900): Promise<string> {
   const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
   if (!allowed.includes(file.type.toLowerCase())) {
-    throw new Error('Formato inválido. Carregue uma fotografia JPEG, PNG ou WebP.');
+    throw new Error('Formato inválido. Carregue uma imagem JPEG, PNG ou WebP.');
   }
   if (file.size > 8 * 1024 * 1024) {
     throw new Error('A imagem excede 8MB. Seleccione um ficheiro mais pequeno.');
@@ -122,25 +266,22 @@ async function compressHeroSlideFile(file: File): Promise<string> {
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const maxWidth = 1600;
-        const maxHeight = 900;
         let { width, height } = img;
-        const ratio = Math.min(maxWidth / width, maxHeight / height, 1);
+        const ratio = Math.min(maxW / width, maxH / height, 1);
         width = Math.round(width * ratio);
         height = Math.round(height * ratio);
-
         const canvas = document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
         const ctx = canvas.getContext('2d');
         if (!ctx) {
-          reject(new Error('Não foi possível processar a fotografia.'));
+          reject(new Error('Não foi possível processar a imagem.'));
           return;
         }
         ctx.drawImage(img, 0, 0, width, height);
         resolve(canvas.toDataURL('image/jpeg', 0.85));
       };
-      img.onerror = () => reject(new Error('Erro ao abrir a fotografia.'));
+      img.onerror = () => reject(new Error('Erro ao abrir a imagem.'));
       img.src = String(reader.result);
     };
     reader.onerror = () => reject(new Error('Erro ao ler o ficheiro.'));
@@ -164,16 +305,31 @@ interface AdminWorkspaceProps {
   onRefreshPublic: () => Promise<void>;
 }
 
-const ALL_RBAC_ROLES = [
+const ASSIGNABLE_RBAC_ROLES = [
   'visitante',
   'membro',
   'voluntario',
   'coordenador',
-  'parceiro',
   'editor',
   'administrador',
-  'superadministrador',
 ];
+
+const DEFAULT_SUPPORT_CONFIG: SupportConfig = {
+  title: 'Apoiar a ORERA',
+  subtitle:
+    'Qualquer apoio institucional, material, técnico ou voluntário contribui para ampliar a protecção, educação e dignidade das raparigas e jovens mulheres.',
+  institutionalText:
+    'Empresas e organizações podem estabelecer acordos de responsabilidade social, bolsas de formação e co-financiamento de programas comunitários.',
+  materialText:
+    'Recepção organizada de material escolar, kits de higiene menstrual, equipamento informático e livros para núcleos comunitários.',
+  technicalText:
+    'Mentoria profissional, formações jurídicas, psicossociais, digitais e capacitação de jovens líderes.',
+  volunteerEnabled: true,
+  volunteerText:
+    'A adesão como voluntária está sujeita a candidatura, alinhamento com os princípios da ORERA e aprovação pela administração.',
+  contactNote:
+    'Para formalizar apoios ou agendar reuniões, utilize exclusivamente o correio electrónico e telefone oficiais da ORERA.',
+};
 
 export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   session,
@@ -181,20 +337,29 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   onSelectArea,
   onRefreshPublic,
 }) => {
-  const [tab, setTab] = useState<AdminTab>('dashboard');
+  const isSuperAdmin = session.user.role === 'superadministrador';
+  const [tab, setTab] = useState<AdminTab>('overview');
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [sosList, setSosList] = useState<SosRecord[]>([]);
   const [membersList, setMembersList] = useState<MemberAdminRow[]>([]);
   const [selectedCandidate, setSelectedCandidate] = useState<MemberAdminRow | null>(null);
   const [candidateSaving, setCandidateSaving] = useState(false);
   const [memberSearch, setMemberSearch] = useState('');
+
   const [heroSlides, setHeroSlides] = useState<HeroSlideItem[]>(publicData.heroSlides ?? []);
   const [slideAlt, setSlideAlt] = useState('');
   const [slideUrl, setSlideUrl] = useState('');
   const [slideFileData, setSlideFileData] = useState('');
   const [slideUploading, setSlideUploading] = useState(false);
-  const [partnersList, setPartnersList] = useState<PartnerItem[]>([]);
+
   const [usersList, setUsersList] = useState<AdminUserRow[]>([]);
+  const [monitoring, setMonitoring] = useState<MonitoringPayload | null>(null);
+  const [moderation, setModeration] = useState<ModerationPayload | null>(null);
+  const [emailLogs, setEmailLogs] = useState<EmailLogItem[]>([]);
+  const [companiesList, setCompaniesList] = useState<SupportingCompany[]>([]);
+  const [entitiesList, setEntitiesList] = useState<ResponsibleEntity[]>([]);
+  const [aiInsights, setAiInsights] = useState<AiInsightsPayload | null>(null);
+
   const [comms, setComms] = useState<{
     contacts: Array<{ id: number; name: string; email: string; subject: string; message: string; status: string }>;
     suggestions: Array<{ id: number; category: string; title: string; description: string; status: string }>;
@@ -205,13 +370,13 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Selected SOS triage drawer
+  // SOS triage drawer
   const [editingSos, setEditingSos] = useState<SosRecord | null>(null);
   const [sosStatus, setSosStatus] = useState('Em Contacto');
   const [sosAssigned, setSosAssigned] = useState('');
   const [sosNotes, setSosNotes] = useState('');
 
-  // New project form
+  // Projects / News / Announcements / Documents / Gallery / Activities / Events forms
   const [projTitle, setProjTitle] = useState('');
   const [projCat, setProjCat] = useState('Proteção e Acolhimento');
   const [projLocation, setProjLocation] = useState('');
@@ -219,20 +384,32 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [projObj, setProjObj] = useState('');
   const [projStatus, setProjStatus] = useState('Planeado');
 
-  // New news / announcement / document forms
   const [newsTitle, setNewsTitle] = useState('');
   const [newsCat, setNewsCat] = useState('Institucional');
   const [newsExcerpt, setNewsExcerpt] = useState('');
   const [newsContent, setNewsContent] = useState('');
+
   const [annTitle, setAnnTitle] = useState('');
   const [annContent, setAnnContent] = useState('');
   const [annAudience, setAnnAudience] = useState('todos');
+
   const [docTitle, setDocTitle] = useState('');
   const [docCat, setDocCat] = useState('Relatório');
   const [docVis, setDocVis] = useState('publico');
   const [docDesc, setDocDesc] = useState('');
 
-  // New event form
+  const [galTitle, setGalTitle] = useState('');
+  const [galAlbum, setGalAlbum] = useState('Acções Comunitárias');
+  const [galCat, setGalCat] = useState('Comunidade');
+  const [galUrl, setGalUrl] = useState('');
+  const [galCaption, setGalCaption] = useState('');
+
+  const [actTitle, setActTitle] = useState('');
+  const [actDate, setActDate] = useState('');
+  const [actLoc, setActLoc] = useState('');
+  const [actPart, setActPart] = useState('25');
+  const [actDesc, setActDesc] = useState('');
+
   const [evTitle, setEvTitle] = useState('');
   const [evDate, setEvDate] = useState('');
   const [evTime, setEvTime] = useState('10:00');
@@ -244,44 +421,112 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     rows: Array<{ id: number; participantName: string; participantEmail: string; participantPhone: string | null }>;
   } | null>(null);
 
-  // Institutional settings form
+  // Supporting Company form
+  const [coName, setCoName] = useState('');
+  const [coType, setCoType] = useState('Apoio Institucional');
+  const [coWebsite, setCoWebsite] = useState('');
+  const [coLogoUrl, setCoLogoUrl] = useState('');
+  const [coDesc, setCoDesc] = useState('');
+
+  // Responsible Entity form
+  const [entName, setEntName] = useState('');
+  const [entRole, setEntRole] = useState('');
+  const [entArea, setEntArea] = useState('');
+  const [entOrder, setEntOrder] = useState('1');
+  const [entPhotoUrl, setEntPhotoUrl] = useState('');
+  const [entBio, setEntBio] = useState('');
+
+  // ORERA AI Assistant state
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiHistory, setAiHistory] = useState<
+    Array<{
+      mode: string;
+      prompt: string;
+      answer: string;
+      justification: string;
+      recommendedActions: string[];
+    }>
+  >([]);
+
+  // Moderation human decision note
+  const [modDecisionNotes, setModDecisionNotes] = useState<Record<number, string>>({});
+  const [modRestrictDays, setModRestrictDays] = useState<Record<number, number>>({});
+
+  // Community new group form
+  const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupDesc, setNewGroupDesc] = useState('');
+
+  // Institutional settings + Support Config form
   const [settingsForm, setSettingsForm] = useState<OrganizationSettings | null>(publicData.settings);
+  const [supportForm, setSupportForm] = useState<SupportConfig>(
+    publicData.supportConfig ?? publicData.settings?.supportConfigJson ?? DEFAULT_SUPPORT_CONFIG,
+  );
 
   useEffect(() => {
     setSettingsForm(publicData.settings);
-  }, [publicData.settings]);
+    if (publicData.supportConfig ?? publicData.settings?.supportConfigJson) {
+      setSupportForm(
+        publicData.supportConfig ?? publicData.settings?.supportConfigJson ?? DEFAULT_SUPPORT_CONFIG,
+      );
+    }
+  }, [publicData.settings, publicData.supportConfig]);
 
   const showSuccess = (msg: string) => {
     setErrorMsg(null);
     setNotice(msg);
-    setTimeout(() => setNotice(null), 4000);
+    setTimeout(() => setNotice(null), 4500);
   };
 
   const loadAllAdmin = async () => {
     try {
-      const [ovRes, sosRes, memRes, partRes, usrRes, commRes, slidesRes] = await Promise.all([
-        authFetch('/api/admin/overview'),
-        authFetch('/api/admin/support-requests'),
-        authFetch(`/api/admin/members${memberSearch ? `?q=${encodeURIComponent(memberSearch)}` : ''}`),
-        authFetch('/api/admin/partners'),
-        authFetch('/api/admin/users'),
-        authFetch('/api/admin/communications'),
-        authFetch('/api/admin/hero-slides'),
+      const [
+        ovRes,
+        sosRes,
+        memRes,
+        usrRes,
+        commRes,
+        slidesRes,
+        monRes,
+        modRes,
+        mailRes,
+        coRes,
+        entRes,
+        aiRes,
+      ] = await Promise.all([
+        authFetch('./api/admin/overview'),
+        authFetch('./api/admin/support-requests'),
+        authFetch(`./api/admin/members${memberSearch ? `?q=${encodeURIComponent(memberSearch)}` : ''}`),
+        authFetch('./api/admin/users'),
+        authFetch('./api/admin/communications'),
+        authFetch('./api/admin/hero-slides'),
+        authFetch('./api/admin/monitoring'),
+        authFetch('./api/admin/moderation'),
+        authFetch('./api/admin/emails'),
+        authFetch('./api/admin/supporting-companies'),
+        authFetch('./api/admin/responsible-entities'),
+        authFetch('./api/admin/ai/insights'),
       ]);
+
       if (ovRes.ok) setOverview(await ovRes.json());
       if (sosRes.ok) setSosList((await sosRes.json()).requests ?? []);
       if (memRes.ok) setMembersList((await memRes.json()).members ?? []);
-      if (partRes.ok) setPartnersList((await partRes.json()).partners ?? []);
       if (usrRes.ok) setUsersList((await usrRes.json()).users ?? []);
       if (commRes.ok) setComms(await commRes.json());
       if (slidesRes.ok) setHeroSlides((await slidesRes.json()).slides ?? []);
+      if (monRes.ok) setMonitoring(await monRes.json());
+      if (modRes.ok) setModeration(await modRes.json());
+      if (mailRes.ok) setEmailLogs((await mailRes.json()).logs ?? []);
+      if (coRes.ok) setCompaniesList((await coRes.json()).companies ?? []);
+      if (entRes.ok) setEntitiesList((await entRes.json()).entities ?? []);
+      if (aiRes.ok) setAiInsights(await aiRes.json());
     } catch (err) {
       console.error('Admin load error:', err);
     }
   };
 
   useEffect(() => {
-    loadAllAdmin();
+    void loadAllAdmin();
   }, [tab]);
 
   const pendingCandidates = useMemo(() => {
@@ -289,15 +534,95 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       .filter((m) => m.status === 'pendente')
       .slice()
       .sort(
-        (a, b) =>
-          new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime(),
+        (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime(),
       );
   }, [membersList]);
+
+  const pendingModerationCount = useMemo(
+    () =>
+      (moderation?.cases ?? []).filter((c) =>
+        ['Necessita de análise', 'Denunciado', 'Em revisão'].includes(c.aiStatus),
+      ).length,
+    [moderation?.cases],
+  );
+
+  // Handlers
+  const handleAskOreraAi = async (
+    mode: 'assistant' | 'insights' | 'alerts' | 'report',
+    customPrompt?: string,
+  ) => {
+    const promptToSend = (customPrompt ?? aiPrompt).trim();
+    if (!promptToSend) return;
+    setAiLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await authFetch('./api/admin/ai/chat', {
+        method: 'POST',
+        body: JSON.stringify({ prompt: promptToSend, mode }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setErrorMsg(json.error || 'Erro ao consultar ORERA AI.');
+        return;
+      }
+      setAiHistory((prev) => [
+        {
+          mode,
+          prompt: promptToSend,
+          answer: json.answer || '',
+          justification: json.justification || '',
+          recommendedActions: Array.isArray(json.recommendedActions) ? json.recommendedActions : [],
+        },
+        ...prev,
+      ]);
+      if (!customPrompt) setAiPrompt('');
+      await loadAllAdmin();
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleModerationDecision = async (
+    caseId: number,
+    actionTaken:
+      | 'arquivar_normal'
+      | 'aviso_educativo'
+      | 'ocultar_mensagem'
+      | 'restringir_chat'
+      | 'suspender_membro',
+  ) => {
+    const res = await authFetch(`./api/admin/moderation/${caseId}/decide`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        actionTaken,
+        humanDecision: modDecisionNotes[caseId] || undefined,
+        restrictDays: modRestrictDays[caseId] || 3,
+      }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      setErrorMsg(json.error || 'Não foi possível registar a decisão.');
+      return;
+    }
+    await loadAllAdmin();
+    showSuccess('Decisão humana registada no histórico de moderação.');
+  };
+
+  const handleResendEmail = async (logId: number) => {
+    const res = await authFetch(`./api/admin/emails/${logId}/resend`, { method: 'POST' });
+    const json = await res.json();
+    await loadAllAdmin();
+    if (res.ok && json.sent) {
+      showSuccess('E-mail de boas-vindas reenviado com sucesso.');
+    } else {
+      setErrorMsg(json.error || 'Falha ao reenviar e-mail (verifique configuração Resend).');
+    }
+  };
 
   const handleSaveSos = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingSos) return;
-    const res = await authFetch(`/api/admin/support-requests/${editingSos.id}`, {
+    const res = await authFetch(`./api/admin/support-requests/${editingSos.id}`, {
       method: 'PATCH',
       body: JSON.stringify({
         status: sosStatus,
@@ -315,120 +640,41 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const handleMemberStatus = async (membershipId: number, status: string) => {
     setCandidateSaving(true);
     try {
-      const res = await authFetch(`/api/admin/members/${membershipId}/status`, {
+      const res = await authFetch(`./api/admin/members/${membershipId}/status`, {
         method: 'PATCH',
         body: JSON.stringify({ status }),
       });
       if (res.ok) {
-        if (selectedCandidate?.membershipId === membershipId) {
-          setSelectedCandidate(null);
-        }
+        if (selectedCandidate?.membershipId === membershipId) setSelectedCandidate(null);
         await loadAllAdmin();
         showSuccess(
           status === 'aprovado'
-            ? 'Membro aceite! Notificação enviada ("O seu pedido foi aceite, aguarde o cartão de membro.").'
+            ? 'Membro aceite e notificado.'
             : `Estado do membro atualizado para "${status}".`,
         );
       } else {
         const j = await res.json();
-        setErrorMsg(j.error || 'Sem permissão ou erro na operação.');
+        setErrorMsg(j.error || 'Erro na operação.');
       }
     } finally {
       setCandidateSaving(false);
     }
   };
 
-  const handleHeroSlideFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setErrorMsg(null);
-    try {
-      const dataUrl = await compressHeroSlideFile(file);
-      setSlideFileData(dataUrl);
-      setSlideUrl('');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro ao preparar fotografia.');
-    }
-  };
-
-  const handleAddHeroSlide = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const imageSource = slideFileData || slideUrl.trim();
-    if (!imageSource) {
-      setErrorMsg('Carregue uma fotografia do seu dispositivo ou indique um URL HTTPS.');
-      return;
-    }
-    setSlideUploading(true);
-    setErrorMsg(null);
-    try {
-      const res = await authFetch('/api/admin/hero-slides', {
-        method: 'POST',
-        body: JSON.stringify({
-          image: imageSource,
-          alt: slideAlt.trim() || 'Fotografia institucional ORERA',
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setErrorMsg(json.error || 'Erro ao adicionar fotografia ao carrossel.');
-        return;
-      }
-      setSlideAlt('');
-      setSlideUrl('');
-      setSlideFileData('');
-      await Promise.all([loadAllAdmin(), onRefreshPublic()]);
-      showSuccess(json.message || 'Fotografia adicionada ao carrossel.');
-    } finally {
-      setSlideUploading(false);
-    }
-  };
-
-  const handleDeleteHeroSlide = async (id: number) => {
-    const res = await authFetch(`/api/admin/hero-slides/${id}`, { method: 'DELETE' });
-    const json = await res.json();
-    if (!res.ok) {
-      setErrorMsg(json.error || 'Não foi possível remover a fotografia.');
-      return;
-    }
-    await Promise.all([loadAllAdmin(), onRefreshPublic()]);
-    showSuccess(json.message || 'Fotografia removida do carrossel.');
-  };
-
   const handleCardStatusToggle = async (membershipId: number, currentCardStatus: string | null) => {
     const nextStatus = currentCardStatus === 'ativo' ? 'inativo' : 'ativo';
-    const res = await authFetch(`/api/admin/members/${membershipId}/card-status`, {
+    const res = await authFetch(`./api/admin/members/${membershipId}/card-status`, {
       method: 'PATCH',
       body: JSON.stringify({ cardStatus: nextStatus }),
     });
     if (res.ok) {
       await loadAllAdmin();
-      showSuccess(
-        `Cartão do membro definido como ${nextStatus === 'ativo' ? 'Activo' : 'Inactivo'}.`,
-      );
-    } else {
-      const j = await res.json();
-      setErrorMsg(j.error || 'Erro ao alterar estado do cartão.');
-    }
-  };
-
-  const handlePartnerStatus = async (partnerId: number, status: string) => {
-    const res = await authFetch(`/api/admin/partners/${partnerId}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status }),
-    });
-    if (res.ok) {
-      await loadAllAdmin();
-      await onRefreshPublic();
-      showSuccess(`Parceiro atualizado para "${status}".`);
-    } else {
-      const j = await res.json();
-      setErrorMsg(j.error || 'Sem permissão.');
+      showSuccess(`Cartão definido como ${nextStatus === 'ativo' ? 'Activo' : 'Inactivo'}.`);
     }
   };
 
   const handleRoleChange = async (userId: number, role: string) => {
-    const res = await authFetch(`/api/admin/users/${userId}/role`, {
+    const res = await authFetch(`./api/admin/users/${userId}/role`, {
       method: 'PATCH',
       body: JSON.stringify({ role }),
     });
@@ -441,9 +687,60 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     }
   };
 
+  const handleHeroSlideFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      setSlideFileData(await compressImageFile(file));
+      setSlideUrl('');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao preparar fotografia.');
+    }
+  };
+
+  const handleAddHeroSlide = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const imageSource = slideFileData || slideUrl.trim();
+    if (!imageSource) {
+      setErrorMsg('Carregue uma fotografia ou indique um URL HTTPS.');
+      return;
+    }
+    setSlideUploading(true);
+    try {
+      const res = await authFetch('./api/admin/hero-slides', {
+        method: 'POST',
+        body: JSON.stringify({
+          image: imageSource,
+          alt: slideAlt.trim() || 'Fotografia institucional ORERA',
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setErrorMsg(json.error || 'Erro ao adicionar fotografia.');
+        return;
+      }
+      setSlideAlt('');
+      setSlideUrl('');
+      setSlideFileData('');
+      await Promise.all([loadAllAdmin(), onRefreshPublic()]);
+      showSuccess('Fotografia adicionada ao carrossel.');
+    } finally {
+      setSlideUploading(false);
+    }
+  };
+
+  const handleDeleteHeroSlide = async (id: number) => {
+    const res = await authFetch(`./api/admin/hero-slides/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      await Promise.all([loadAllAdmin(), onRefreshPublic()]);
+      showSuccess('Fotografia removida do carrossel.');
+    }
+  };
+
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('/api/admin/projects', {
+    const res = await authFetch('./api/admin/projects', {
       method: 'POST',
       body: JSON.stringify({
         title: projTitle,
@@ -459,24 +756,22 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       setProjLocation('');
       setProjDesc('');
       setProjObj('');
-      await onRefreshPublic();
-      await loadAllAdmin();
-      showSuccess('Projecto criado e publicado.');
+      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+      showSuccess('Projecto criado e registado no histórico.');
     }
   };
 
   const handleDeleteProject = async (id: number) => {
-    const res = await authFetch(`/api/admin/projects/${id}`, { method: 'DELETE' });
+    const res = await authFetch(`./api/admin/projects/${id}`, { method: 'DELETE' });
     if (res.ok) {
-      await onRefreshPublic();
-      await loadAllAdmin();
+      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
       showSuccess('Projecto eliminado.');
     }
   };
 
   const handleCreateNews = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('/api/admin/news', {
+    const res = await authFetch('./api/admin/news', {
       method: 'POST',
       body: JSON.stringify({
         title: newsTitle,
@@ -489,57 +784,22 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       setNewsTitle('');
       setNewsExcerpt('');
       setNewsContent('');
-      await onRefreshPublic();
-      await loadAllAdmin();
-      showSuccess('Notícia publicada no portal.');
+      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+      showSuccess('Notícia publicada e registada no histórico.');
     }
   };
 
   const handleDeleteNews = async (id: number) => {
-    const res = await authFetch(`/api/admin/news/${id}`, { method: 'DELETE' });
+    const res = await authFetch(`./api/admin/news/${id}`, { method: 'DELETE' });
     if (res.ok) {
-      await onRefreshPublic();
-      await loadAllAdmin();
-      showSuccess('Notícia removida.');
-    }
-  };
-
-  const handleCreateAnnouncement = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const res = await authFetch('/api/admin/announcements', {
-      method: 'POST',
-      body: JSON.stringify({ title: annTitle, content: annContent, audience: annAudience }),
-    });
-    if (res.ok) {
-      setAnnTitle('');
-      setAnnContent('');
-      await onRefreshPublic();
-      showSuccess('Comunicado publicado.');
-    }
-  };
-
-  const handleCreateDocument = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const res = await authFetch('/api/admin/documents', {
-      method: 'POST',
-      body: JSON.stringify({
-        title: docTitle,
-        category: docCat,
-        visibility: docVis,
-        description: docDesc,
-      }),
-    });
-    if (res.ok) {
-      setDocTitle('');
-      setDocDesc('');
-      await onRefreshPublic();
-      showSuccess('Documento adicionado à biblioteca.');
+      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+      showSuccess('Notícia eliminada.');
     }
   };
 
   const handleCreateEvent = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('/api/admin/events', {
+    const res = await authFetch('./api/admin/events', {
       method: 'POST',
       body: JSON.stringify({
         title: evTitle,
@@ -556,34 +816,233 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       setEvLoc('');
       setEvMax('');
       setEvDesc('');
-      await onRefreshPublic();
-      await loadAllAdmin();
-      showSuccess('Evento criado com inscrição online.');
+      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+      showSuccess('Evento publicado e registado.');
+    }
+  };
+
+  const handleUpdateEventStatus = async (eventId: number, status: string) => {
+    const res = await authFetch(`./api/admin/events/${eventId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+    if (res.ok) {
+      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+      showSuccess(`Evento actualizado (${status}).`);
     }
   };
 
   const handleViewRegistrations = async (eventId: number) => {
-    const res = await authFetch(`/api/admin/events/${eventId}/registrations`);
+    const res = await authFetch(`./api/admin/events/${eventId}/registrations`);
     if (res.ok) {
       const json = await res.json();
       setEventRegs({ eventId, rows: json.registrations ?? [] });
     }
   };
 
-  const handleUpdateEventStatus = async (eventId: number, status: string) => {
-    const res = await authFetch(`/api/admin/events/${eventId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status }),
+  const handleCreateGalleryItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await authFetch('./api/admin/gallery', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: galTitle,
+        album: galAlbum,
+        category: galCat,
+        mediaUrl: galUrl,
+        caption: galCaption,
+      }),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      setErrorMsg(json.error || 'Erro ao publicar fotografia na galeria.');
+      return;
+    }
+    setGalTitle('');
+    setGalUrl('');
+    setGalCaption('');
+    await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+    showSuccess('Fotografia publicada na galeria.');
+  };
+
+  const handleDeleteGalleryItem = async (id: number) => {
+    const res = await authFetch(`./api/admin/gallery/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+      showSuccess('Fotografia removida da galeria.');
+    }
+  };
+
+  const handleCreateActivity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await authFetch('./api/admin/activities', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: actTitle,
+        activityDate: actDate,
+        location: actLoc,
+        participantsCount: Number(actPart) || 0,
+        description: actDesc,
+      }),
     });
     if (res.ok) {
+      setActTitle('');
+      setActDate('');
+      setActLoc('');
+      setActDesc('');
+      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+      showSuccess('Actividade registada.');
+    }
+  };
+
+  const handleDeleteActivity = async (id: number) => {
+    const res = await authFetch(`./api/admin/activities/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+      showSuccess('Actividade removida.');
+    }
+  };
+
+  const handleCreateAnnouncement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await authFetch('./api/admin/announcements', {
+      method: 'POST',
+      body: JSON.stringify({ title: annTitle, content: annContent, audience: annAudience }),
+    });
+    if (res.ok) {
+      setAnnTitle('');
+      setAnnContent('');
       await onRefreshPublic();
+      showSuccess('Comunicado publicado.');
+    }
+  };
+
+  const handleCreateDocument = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await authFetch('./api/admin/documents', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: docTitle,
+        category: docCat,
+        visibility: docVis,
+        description: docDesc,
+      }),
+    });
+    if (res.ok) {
+      setDocTitle('');
+      setDocDesc('');
+      await onRefreshPublic();
+      showSuccess('Documento adicionado à biblioteca.');
+    }
+  };
+
+  const handleCreateCompany = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await authFetch('./api/admin/supporting-companies', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: coName,
+        supportType: coType,
+        website: coWebsite || null,
+        logoUrl: coLogoUrl || null,
+        description: coDesc,
+        isActive: true,
+      }),
+    });
+    const j = await res.json();
+    if (!res.ok) {
+      setErrorMsg(j.error || 'Erro ao registar empresa apoiante.');
+      return;
+    }
+    setCoName('');
+    setCoWebsite('');
+    setCoLogoUrl('');
+    setCoDesc('');
+    await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+    showSuccess('Empresa apoiante registada.');
+  };
+
+  const handleToggleCompanyActive = async (company: SupportingCompany) => {
+    const res = await authFetch(`./api/admin/supporting-companies/${company.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isActive: !company.isActive }),
+    });
+    if (res.ok) {
+      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+      showSuccess('Estado da empresa apoiante actualizado.');
+    }
+  };
+
+  const handleDeleteCompany = async (id: number) => {
+    const res = await authFetch(`./api/admin/supporting-companies/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+      showSuccess('Empresa apoiante removida.');
+    }
+  };
+
+  const handleCreateEntity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await authFetch('./api/admin/responsible-entities', {
+      method: 'POST',
+      body: JSON.stringify({
+        fullName: entName,
+        roleTitle: entRole,
+        responsibilityArea: entArea,
+        displayOrder: Number(entOrder) || 0,
+        photoUrl: entPhotoUrl || null,
+        biography: entBio,
+        isActive: true,
+      }),
+    });
+    const j = await res.json();
+    if (!res.ok) {
+      setErrorMsg(j.error || 'Erro ao registar entidade responsável.');
+      return;
+    }
+    setEntName('');
+    setEntRole('');
+    setEntArea('');
+    setEntPhotoUrl('');
+    setEntBio('');
+    await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+    showSuccess('Entidade responsável adicionada.');
+  };
+
+  const handleToggleEntityActive = async (entity: ResponsibleEntity) => {
+    const res = await authFetch(`./api/admin/responsible-entities/${entity.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isActive: !entity.isActive }),
+    });
+    if (res.ok) {
+      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+      showSuccess('Estado da entidade responsável actualizado.');
+    }
+  };
+
+  const handleDeleteEntity = async (id: number) => {
+    const res = await authFetch(`./api/admin/responsible-entities/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+      showSuccess('Entidade responsável removida.');
+    }
+  };
+
+  const handleCreateGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await authFetch('./api/community/groups', {
+      method: 'POST',
+      body: JSON.stringify({ name: newGroupName, description: newGroupDesc }),
+    });
+    if (res.ok) {
+      setNewGroupName('');
+      setNewGroupDesc('');
       await loadAllAdmin();
-      showSuccess(`Evento actualizado (${status}) e notificações enviadas às contas da plataforma.`);
+      showSuccess('Grupo privado criado na Comunidade ORERA.');
     }
   };
 
   const handleDownloadCsv = async (type: string) => {
-    const res = await authFetch(`/api/admin/reports/export?type=${encodeURIComponent(type)}`);
+    const res = await authFetch(`./api/admin/reports/export?type=${encodeURIComponent(type)}`);
     if (!res.ok) return;
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
@@ -597,9 +1056,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!settingsForm) return;
-    const res = await authFetch('/api/admin/settings', {
+    const res = await authFetch('./api/admin/settings', {
       method: 'PUT',
-      body: JSON.stringify(settingsForm),
+      body: JSON.stringify({ ...settingsForm, supportConfigJson: supportForm }),
     });
     const j = await res.json();
     if (res.ok) {
@@ -610,20 +1069,96 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     }
   };
 
-  const sidebarItems: Array<{ id: AdminTab; label: string; icon: React.ReactNode }> = [
-    { id: 'dashboard', label: 'Dashboard', icon: <BarChart3 className="h-4 w-4" /> },
-    { id: 'candidates', label: 'Candidatos a Membro', icon: <UserCheck className="h-4 w-4" /> },
-    { id: 'carousel', label: 'Carrossel Hero', icon: <ImageIcon className="h-4 w-4" /> },
-    { id: 'sos', label: 'Pedidos SOS', icon: <ShieldAlert className="h-4 w-4" /> },
-    { id: 'members', label: 'Membros', icon: <Users className="h-4 w-4" /> },
-    { id: 'partners', label: 'Parceiros', icon: <Building2 className="h-4 w-4" /> },
-    { id: 'projects', label: 'Projectos', icon: <FolderKanban className="h-4 w-4" /> },
-    { id: 'content', label: 'Conteúdos', icon: <Newspaper className="h-4 w-4" /> },
-    { id: 'events', label: 'Eventos', icon: <Calendar className="h-4 w-4" /> },
-    { id: 'communications', label: 'Comunicações', icon: <MessageSquare className="h-4 w-4" /> },
-    { id: 'reports', label: 'Relatórios', icon: <FileText className="h-4 w-4" /> },
-    { id: 'rbac', label: 'Permissões RBAC', icon: <ShieldCheck className="h-4 w-4" /> },
-    { id: 'settings', label: 'Institucional', icon: <Settings className="h-4 w-4" /> },
+  const handleSaveSupportConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await authFetch('./api/admin/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ ...(settingsForm ?? {}), supportConfigJson: supportForm }),
+    });
+    const j = await res.json();
+    if (res.ok) {
+      await onRefreshPublic();
+      showSuccess('Secção "Apoiar a ORERA" actualizada com sucesso.');
+    } else {
+      setErrorMsg(j.error || 'Erro ao guardar informações de apoio.');
+    }
+  };
+
+  const sidebarGroups: Array<{
+    groupTitle: string;
+    items: Array<{ id: AdminTab; label: string; icon: React.ReactNode; badge?: number }>;
+  }> = [
+    {
+      groupTitle: 'DASHBOARD',
+      items: [
+        { id: 'overview', label: 'Visão geral', icon: <BarChart3 className="h-4 w-4" /> },
+        { id: 'kpis', label: 'Indicadores', icon: <Activity className="h-4 w-4" /> },
+        { id: 'recent', label: 'Actividade recente', icon: <Clock className="h-4 w-4" /> },
+      ],
+    },
+    {
+      groupTitle: 'MONITORIZAÇÃO',
+      items: [
+        { id: 'mon_publications', label: 'Publicações', icon: <Eye className="h-4 w-4" /> },
+        { id: 'mon_comments', label: 'Comentários', icon: <MessageSquare className="h-4 w-4" /> },
+        { id: 'mon_stars', label: 'Avaliações (Estrelas)', icon: <Star className="h-4 w-4" /> },
+        { id: 'mon_members', label: 'Membros', icon: <Users className="h-4 w-4" /> },
+        { id: 'mon_revisions', label: 'Alterações', icon: <History className="h-4 w-4" /> },
+        { id: 'mon_audit', label: 'Auditoria', icon: <ShieldCheck className="h-4 w-4" /> },
+      ],
+    },
+    {
+      groupTitle: 'ORERA AI',
+      items: [
+        { id: 'ai_assistant', label: 'Assistente', icon: <Bot className="h-4 w-4" /> },
+        { id: 'ai_insights', label: 'Análises', icon: <Sparkles className="h-4 w-4" /> },
+        { id: 'ai_alerts', label: 'Alertas', icon: <AlertTriangle className="h-4 w-4" />, badge: pendingModerationCount },
+        { id: 'ai_reports', label: 'Relatórios', icon: <FileText className="h-4 w-4" /> },
+      ],
+    },
+    {
+      groupTitle: 'COMUNIDADE',
+      items: [
+        { id: 'comm_groups', label: 'Grupos', icon: <UsersRound className="h-4 w-4" /> },
+        { id: 'comm_messages', label: 'Conversas', icon: <MessageSquare className="h-4 w-4" /> },
+        { id: 'comm_reports', label: 'Denúncias', icon: <MessageCircleWarning className="h-4 w-4" /> },
+        { id: 'comm_moderation', label: 'Moderação', icon: <ShieldAlert className="h-4 w-4" />, badge: pendingModerationCount },
+      ],
+    },
+    {
+      groupTitle: 'CONTEÚDOS',
+      items: [
+        { id: 'news', label: 'Notícias', icon: <Newspaper className="h-4 w-4" /> },
+        { id: 'projects', label: 'Projectos', icon: <FolderKanban className="h-4 w-4" /> },
+        { id: 'events', label: 'Eventos', icon: <Calendar className="h-4 w-4" /> },
+        { id: 'gallery', label: 'Galeria', icon: <ImageIcon className="h-4 w-4" /> },
+        { id: 'carousel', label: 'Carrossel Hero', icon: <Upload className="h-4 w-4" /> },
+        { id: 'documents', label: 'Documentos', icon: <FileText className="h-4 w-4" /> },
+      ],
+    },
+    {
+      groupTitle: 'GESTÃO INSTITUCIONAL',
+      items: [
+        { id: 'candidates', label: 'Candidatos a Membro', icon: <UserCheck className="h-4 w-4" />, badge: pendingCandidates.length },
+        { id: 'members', label: 'Membros & Cartões', icon: <CreditCard className="h-4 w-4" /> },
+        { id: 'companies', label: 'Empresas apoiantes', icon: <Building2 className="h-4 w-4" /> },
+        { id: 'entities', label: 'Entidades responsáveis', icon: <Users className="h-4 w-4" /> },
+        { id: 'activities', label: 'Actividades', icon: <Activity className="h-4 w-4" /> },
+        { id: 'sos', label: 'Pedidos SOS', icon: <ShieldAlert className="h-4 w-4" />, badge: overview?.kpis.openSosCount ?? 0 },
+        { id: 'support_page', label: 'Apoiar a ORERA', icon: <HeartHandshake className="h-4 w-4" /> },
+      ],
+    },
+    {
+      groupTitle: 'CONFIGURAÇÕES',
+      items: [
+        { id: 'users', label: 'Utilizadores', icon: <Users className="h-4 w-4" /> },
+        { id: 'rbac', label: 'Permissões', icon: <Lock className="h-4 w-4" /> },
+        { id: 'notifications_comms', label: 'Notificações & Contactos', icon: <MessageSquare className="h-4 w-4" /> },
+        { id: 'emails', label: 'E-mails Automáticos', icon: <Mail className="h-4 w-4" /> },
+        { id: 'security', label: 'Segurança', icon: <ShieldCheck className="h-4 w-4" /> },
+        { id: 'settings', label: 'Configurações gerais', icon: <Settings className="h-4 w-4" /> },
+      ],
+    },
   ];
 
   const renderBarChart = (title: string, items: Array<{ label: string; value: number }>, barColor: string) => {
@@ -657,28 +1192,30 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
   return (
     <div className="pt-[84px] min-h-screen bg-[#F5F4F8]">
-      {/* Admin Top Header */}
+      {/* Top Admin Header */}
       <div className="border-b border-stone-200 bg-white no-print">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
+        <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
           <div>
-            <p className="text-xs text-stone-500">
-              Painel Administrativo ORERA · Função: {session.user.role}
+            <p className="text-xs font-semibold text-[#5B21B6]">
+              Centro de Controlo ORERA · {session.user.email} · {isSuperAdmin ? 'SUPERADMINISTRADOR' : session.user.role.toUpperCase()}
             </p>
-            <h1 className="text-lg font-bold text-stone-950">Gestão Institucional</h1>
+            <h1 className="text-lg font-bold text-stone-950">
+              Administração, Monitorização &amp; ORERA AI
+            </h1>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => onSelectArea('public')}
-              className="rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-700"
+              className="rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50"
             >
               Portal Público
             </button>
             <button
               type="button"
               onClick={() => onSelectArea('member')}
-              className="rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-700"
+              className="rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50"
             >
               Área de Membros
             </button>
@@ -688,7 +1225,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 await logOut();
                 onSelectArea('public');
               }}
-              className="inline-flex items-center gap-1 rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-medium text-stone-600"
+              className="inline-flex items-center gap-1 rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-medium text-stone-600 hover:bg-stone-100"
             >
               <LogOut className="h-3.5 w-3.5" />
               Sair
@@ -697,10 +1234,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         </div>
       </div>
 
-      <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+      <div className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6 lg:px-8">
         {notice && (
           <div className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
-            <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+            <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0" />
             <span>{notice}</span>
           </div>
         )}
@@ -711,59 +1248,67 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         )}
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          {/* Sidebar */}
+          {/* Grouped 7-Section Sidebar */}
           <aside className="lg:col-span-3 no-print">
-            <div className="rounded-xl border border-stone-200 bg-white p-2 flex lg:flex-col gap-1 overflow-x-auto">
-              {sidebarItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTab(item.id)}
-                  className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    tab === item.id
-                      ? 'bg-[#4C1D95] text-white'
-                      : 'text-stone-700 hover:bg-stone-100'
-                  }`}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                  {item.id === 'candidates' && pendingCandidates.length > 0 && (
-                    <span className="ml-auto font-mono text-xs font-bold text-amber-500 tabular-nums">
-                      ({pendingCandidates.length})
-                    </span>
-                  )}
-                  {item.id === 'sos' && (overview?.kpis.openSosCount ?? 0) > 0 && (
-                    <span className="ml-auto font-mono text-xs font-bold text-red-500 tabular-nums">
-                      ({overview?.kpis.openSosCount})
-                    </span>
-                  )}
-                </button>
+            <div className="rounded-2xl border border-purple-100 bg-white p-3 space-y-4 shadow-xs">
+              {sidebarGroups.map((grp) => (
+                <div key={grp.groupTitle}>
+                  <p className="px-2.5 pb-1.5 text-[10px] font-extrabold uppercase tracking-[0.14em] text-[#5B21B6]">
+                    {grp.groupTitle}
+                  </p>
+                  <div className="space-y-0.5">
+                    {grp.items.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => setTab(item.id)}
+                        className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors ${
+                          tab === item.id
+                            ? 'bg-[#4C1D95] text-white'
+                            : 'text-stone-700 hover:bg-purple-50 hover:text-[#2E1065]'
+                        }`}
+                      >
+                        {item.icon}
+                        <span className="truncate">{item.label}</span>
+                        {item.badge !== undefined && item.badge > 0 && (
+                          <span
+                            className={`ml-auto rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                              tab === item.id ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {item.badge}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               ))}
             </div>
           </aside>
 
           {/* Main Admin Viewport */}
           <main className="lg:col-span-9 space-y-6">
-            {/* DASHBOARD */}
-            {tab === 'dashboard' && overview && (
+            {/* ============================================================== */}
+            {/* 1. DASHBOARD                                                   */}
+            {/* ============================================================== */}
+            {tab === 'overview' && overview && (
               <div className="space-y-6">
-                <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+                <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
                   {[
                     { label: 'Pedidos SOS Abertos', val: overview.kpis.openSosCount, urgent: true },
                     { label: 'Membros Aprovados', val: overview.kpis.totalMembers },
-                    { label: 'Membros Pendentes', val: overview.kpis.pendingMembers },
-                    { label: 'Parceiros Aprovados', val: overview.kpis.totalPartners },
+                    { label: 'Candidatos Pendentes', val: overview.kpis.pendingMembers },
+                    { label: 'Utilizadores Google', val: monitoring?.users.length ?? usersList.length },
                     { label: 'Projectos Activos', val: overview.kpis.activeProjects },
-                    { label: 'Projectos Concluídos', val: overview.kpis.completedProjects },
-                    { label: 'Eventos & Inscrições', val: `${overview.kpis.totalEvents} / ${overview.kpis.totalRegistrations}` },
                     { label: 'Notícias Publicadas', val: overview.kpis.totalNews },
+                    { label: 'Estrelas Registadas', val: monitoring?.stars.length ?? 0 },
+                    { label: 'Casos Moderação AI', val: pendingModerationCount, urgent: pendingModerationCount > 0 },
                   ].map((kpi) => (
                     <div
                       key={kpi.label}
                       className={`rounded-xl border p-4 bg-white ${
-                        kpi.urgent && Number(kpi.val) > 0
-                          ? 'border-red-300 bg-red-50/40'
-                          : 'border-stone-200'
+                        kpi.urgent && Number(kpi.val) > 0 ? 'border-red-300 bg-red-50/40' : 'border-stone-200'
                       }`}
                     >
                       <p className="text-xs text-stone-500">{kpi.label}</p>
@@ -779,161 +1324,925 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 </div>
 
                 <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-                  {renderBarChart(
-                    'Projectos por Estado',
-                    overview.charts.projectsByStatus,
-                    'bg-[#4C1D95]',
-                  )}
-                  {renderBarChart(
-                    'Pedidos de Socorro (SOS) por Estado',
-                    overview.charts.sosByStatus,
-                    'bg-red-700',
+                  {renderBarChart('Projectos por Estado', overview.charts.projectsByStatus, 'bg-[#4C1D95]')}
+                  {renderBarChart('Pedidos de Socorro (SOS) por Estado', overview.charts.sosByStatus, 'bg-red-700')}
+                </div>
+              </div>
+            )}
+
+            {tab === 'kpis' && (
+              <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-5">
+                <h2 className="text-lg font-semibold text-stone-950">Indicadores Operacionais em Tempo Real</h2>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="rounded-xl border border-purple-100 bg-[#FAF7FF] p-4">
+                    <p className="text-xs text-stone-500">Comentários Monitorizados</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-[#4C1D95]">{monitoring?.comments.length ?? 0}</p>
+                  </div>
+                  <div className="rounded-xl border border-purple-100 bg-[#FAF7FF] p-4">
+                    <p className="text-xs text-stone-500">Avaliações por Estrelas</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-[#4C1D95]">{monitoring?.stars.length ?? 0}</p>
+                  </div>
+                  <div className="rounded-xl border border-purple-100 bg-[#FAF7FF] p-4">
+                    <p className="text-xs text-stone-500">E-mails de Boas-Vindas</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-[#4C1D95]">
+                      {emailLogs.filter((e) => e.status === 'sent').length} enviados
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-purple-100 bg-[#FAF7FF] p-4">
+                    <p className="text-xs text-stone-500">Empresas Apoiantes Activas</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-[#4C1D95]">
+                      {companiesList.filter((c) => c.isActive).length}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-purple-100 bg-[#FAF7FF] p-4">
+                    <p className="text-xs text-stone-500">Entidades Responsáveis</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-[#4C1D95]">{entitiesList.length}</p>
+                  </div>
+                  <div className="rounded-xl border border-purple-100 bg-[#FAF7FF] p-4">
+                    <p className="text-xs text-stone-500">Salas Privadas Comunidade</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-[#4C1D95]">{moderation?.groups.length ?? 0}</p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {tab === 'recent' && (
+              <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+                <h2 className="text-lg font-semibold text-stone-950">Actividade Recente da Plataforma</h2>
+                <div className="divide-y divide-stone-100 text-xs">
+                  {(monitoring?.auditLogs ?? []).slice(0, 25).map((log) => (
+                    <div key={log.id} className="py-2.5 flex items-center justify-between gap-3">
+                      <div>
+                        <span className="font-mono font-bold text-[#4C1D95]">{log.action}</span>{' '}
+                        <span className="text-stone-700">· {log.actorEmail} ({log.actorRole})</span>
+                        {log.details && <span className="text-stone-500"> — {log.details}</span>}
+                      </div>
+                      <span className="text-stone-400 tabular-nums shrink-0">
+                        {new Date(log.createdAt).toLocaleString('pt-PT')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* ============================================================== */}
+            {/* 2. MONITORIZAÇÃO                                               */}
+            {/* ============================================================== */}
+            {tab === 'mon_publications' && (
+              <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-5">
+                <h2 className="text-lg font-semibold text-stone-950">Monitorização de Publicações</h2>
+                <div className="space-y-4 text-xs">
+                  <div>
+                    <h3 className="font-bold text-[#4C1D95] mb-2">Notícias ({monitoring?.publications.news.length ?? 0})</h3>
+                    <div className="divide-y divide-stone-100 border border-stone-200 rounded-xl">
+                      {(monitoring?.publications.news ?? []).map((n) => {
+                        const views = monitoring?.publications.views.find(
+                          (v) => v.entityType === 'news' && v.entityId === n.id,
+                        )?.viewsCount ?? 0;
+                        return (
+                          <div key={n.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                            <span className="font-semibold text-stone-900">{n.title}</span>
+                            <span className="text-stone-500 tabular-nums">
+                              {n.category} · {n.publishedAt} · {views} visualizações
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-[#4C1D95] mb-2">Projectos ({monitoring?.publications.projects.length ?? 0})</h3>
+                    <div className="divide-y divide-stone-100 border border-stone-200 rounded-xl">
+                      {(monitoring?.publications.projects ?? []).map((p) => {
+                        const views = monitoring?.publications.views.find(
+                          (v) => v.entityType === 'project' && v.entityId === p.id,
+                        )?.viewsCount ?? 0;
+                        return (
+                          <div key={p.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                            <span className="font-semibold text-stone-900">{p.title}</span>
+                            <span className="text-stone-500 tabular-nums">
+                              {p.status} · {p.location} · {views} visualizações
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-[#4C1D95] mb-2">Eventos ({monitoring?.publications.events.length ?? 0})</h3>
+                    <div className="divide-y divide-stone-100 border border-stone-200 rounded-xl">
+                      {(monitoring?.publications.events ?? []).map((ev) => {
+                        const views = monitoring?.publications.views.find(
+                          (v) => v.entityType === 'event' && v.entityId === ev.id,
+                        )?.viewsCount ?? 0;
+                        return (
+                          <div key={ev.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                            <span className="font-semibold text-stone-900">{ev.title}</span>
+                            <span className="text-stone-500 tabular-nums">
+                              {ev.eventDate} · {ev.status} · {views} visualizações
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {tab === 'mon_comments' && (
+              <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+                <h2 className="text-lg font-semibold text-stone-950">Monitorização de Comentários ({monitoring?.comments.length ?? 0})</h2>
+                <div className="divide-y divide-stone-100 text-xs">
+                  {(monitoring?.comments ?? []).map((c) => (
+                    <div key={c.id} className="py-3 flex items-start justify-between gap-4">
+                      <div>
+                        <p className="font-semibold text-stone-900">
+                          {c.authorName} · <span className="text-[#5B21B6]">{c.entityType} #{c.entityId}</span>
+                          {c.editedAt && <span className="ml-1.5 text-stone-400">(Editado)</span>}
+                        </p>
+                        <p className="mt-1 text-stone-700">{c.content}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await authFetch(`./api/publications/comments/${c.id}`, { method: 'DELETE' });
+                          await loadAllAdmin();
+                          showSuccess('Comentário removido pela moderação.');
+                        }}
+                        className="rounded border border-red-200 px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50 shrink-0"
+                      >
+                        Remover
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {tab === 'mon_stars' && (
+              <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+                <h2 className="text-lg font-semibold text-stone-950">Monitorização de Avaliações por Estrelas (1–5)</h2>
+                <div className="divide-y divide-stone-100 text-xs">
+                  {(monitoring?.stars ?? []).length === 0 ? (
+                    <p className="py-6 text-center text-stone-500">Ainda sem avaliações por estrelas registadas.</p>
+                  ) : (
+                    (monitoring?.stars ?? []).map((s) => (
+                      <div key={s.id} className="py-2.5 flex items-center justify-between gap-3">
+                        <div>
+                          <span className="font-semibold text-stone-900">{s.userName}</span> ({s.userEmail}) ·{' '}
+                          <span className="text-[#5B21B6] font-semibold">{s.entityType} #{s.entityId}</span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 font-bold text-amber-800">
+                            <Star className="h-3 w-3 fill-amber-500 text-amber-500" />
+                            {s.rating}/5
+                          </span>
+                          <span className="text-stone-400 tabular-nums">
+                            {new Date(s.updatedAt).toLocaleDateString('pt-PT')}
+                          </span>
+                        </div>
+                      </div>
+                    ))
                   )}
                 </div>
               </div>
             )}
 
-            {/* CANDIDATOS A MEMBRO (MINIMALISTA, CRONOLÓGICO) */}
+            {tab === 'mon_members' && (
+              <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+                <h2 className="text-lg font-semibold text-stone-950">Monitorização de Contas e Consentimentos</h2>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-stone-200 text-stone-500">
+                      <tr>
+                        <th className="py-2 pr-3">Utilizador</th>
+                        <th className="py-2 pr-3">Função</th>
+                        <th className="py-2 pr-3">Notificações Navegador</th>
+                        <th className="py-2 pr-3">E-mail Boas-Vindas</th>
+                        <th className="py-2">Estado Chat</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100">
+                      {(monitoring?.users ?? []).map((u) => (
+                        <tr key={u.id}>
+                          <td className="py-2.5 pr-3">
+                            <p className="font-semibold text-stone-900">{u.displayName}</p>
+                            <p className="text-stone-500">{u.email}</p>
+                          </td>
+                          <td className="py-2.5 pr-3 font-mono">{u.role}</td>
+                          <td className="py-2.5 pr-3">{u.notificationPermissionStatus}</td>
+                          <td className="py-2.5 pr-3">{u.welcomeEmailSent ? 'Enviado' : 'Pendente'}</td>
+                          <td className="py-2.5">
+                            {u.chatRestrictedUntil && new Date(u.chatRestrictedUntil) > new Date()
+                              ? `Restrito até ${new Date(u.chatRestrictedUntil).toLocaleDateString('pt-PT')}`
+                              : 'Activo'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {tab === 'mon_revisions' && (
+              <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+                <h2 className="text-lg font-semibold text-stone-950">Histórico de Alterações de Conteúdo ({monitoring?.revisions.length ?? 0})</h2>
+                <div className="divide-y divide-stone-100 text-xs">
+                  {(monitoring?.revisions ?? []).length === 0 ? (
+                    <p className="py-6 text-center text-stone-500">Sem alterações registadas até ao momento.</p>
+                  ) : (
+                    (monitoring?.revisions ?? []).map((rev) => (
+                      <div key={rev.id} className="py-3 space-y-1">
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="font-mono font-bold text-[#4C1D95]">
+                            {rev.action} · {rev.entityType} #{rev.entityId}
+                          </span>
+                          <span className="text-stone-400 tabular-nums">
+                            {new Date(rev.createdAt).toLocaleString('pt-PT')}
+                          </span>
+                        </div>
+                        <p className="text-stone-800">{rev.summary}</p>
+                        <p className="text-stone-500">Por {rev.actorEmail} ({rev.actorRole})</p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tab === 'mon_audit' && (
+              <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+                <h2 className="text-lg font-semibold text-stone-950">Registos de Auditoria Completa</h2>
+                <div className="divide-y divide-stone-100 text-xs">
+                  {(monitoring?.auditLogs ?? comms?.auditLogs ?? []).map((log) => (
+                    <div key={log.id} className="py-2 flex items-center justify-between gap-3">
+                      <div>
+                        <span className="font-mono font-semibold text-[#4C1D95]">{log.action}</span> ·{' '}
+                        {log.actorEmail} ({log.actorRole})
+                        {log.details ? ` — ${log.details}` : ''}
+                      </div>
+                      <span className="text-stone-400 tabular-nums whitespace-nowrap">
+                        {new Date(log.createdAt).toLocaleString('pt-PT')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* ============================================================== */}
+            {/* 3. ORERA AI                                                    */}
+            {/* ============================================================== */}
+            {(tab === 'ai_assistant' || tab === 'ai_insights' || tab === 'ai_alerts' || tab === 'ai_reports') && (
+              <div className="space-y-6">
+                <div className="rounded-2xl border border-purple-200 bg-white p-6 space-y-4 shadow-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-[#5B21B6]">
+                        <Bot className="h-4 w-4" />
+                        ORERA AI · Assistente Exclusivo de Administração
+                      </span>
+                      <h2 className="mt-1 text-lg font-bold text-[#2E1065]">
+                        {tab === 'ai_assistant' && 'Assistente Operacional Baseado em Dados Reais'}
+                        {tab === 'ai_insights' && 'Análises e Tendências da Plataforma'}
+                        {tab === 'ai_alerts' && 'Alertas Críticos e Moderação Pendente'}
+                        {tab === 'ai_reports' && 'Relatórios Executivos e Exportação'}
+                      </h2>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={aiLoading}
+                        onClick={() =>
+                          handleAskOreraAi(
+                            'insights',
+                            'Analisa os indicadores actuais reais da ORERA e sugere prioridades administrativas.',
+                          )
+                        }
+                        className="rounded-full border border-purple-200 bg-purple-50 px-3 py-1.5 text-xs font-semibold text-[#4C1D95] hover:bg-purple-100"
+                      >
+                        Gerar Análise Rápida
+                      </button>
+                      <button
+                        type="button"
+                        disabled={aiLoading}
+                        onClick={() =>
+                          handleAskOreraAi(
+                            'alerts',
+                            'Resume os alertas pendentes (SOS abertos, casos de moderação e falhas de e-mail).',
+                          )
+                        }
+                        className="rounded-full border border-purple-200 bg-purple-50 px-3 py-1.5 text-xs font-semibold text-[#4C1D95] hover:bg-purple-100"
+                      >
+                        Verificar Alertas
+                      </button>
+                    </div>
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleAskOreraAi(
+                        tab === 'ai_insights'
+                          ? 'insights'
+                          : tab === 'ai_alerts'
+                            ? 'alerts'
+                            : tab === 'ai_reports'
+                              ? 'report'
+                              : 'assistant',
+                      );
+                    }}
+                    className="flex flex-col sm:flex-row gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={aiPrompt}
+                      onChange={(e) => setAiPrompt(e.target.value)}
+                      placeholder="Pergunte à ORERA AI sobre métricas reais, candidatos, moderação ou relatórios..."
+                      className="flex-1 rounded-xl border border-purple-200 px-4 py-2.5 text-sm"
+                    />
+                    <button
+                      type="submit"
+                      disabled={aiLoading || !aiPrompt.trim()}
+                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#4C1D95] px-5 py-2.5 text-xs font-bold text-white hover:bg-[#3B0764] disabled:opacity-50"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      {aiLoading ? 'A analisar...' : 'Consultar ORERA AI'}
+                    </button>
+                  </form>
+
+                  <p className="text-[11px] text-stone-500">
+                    Salvaguarda institucional: a ORERA AI analisa exclusivamente registos reais da base de dados, justifica sempre as recomendações e nunca elimina dados nem bloqueia contas automaticamente.
+                  </p>
+                </div>
+
+                {aiHistory.map((item, idx) => (
+                  <div key={idx} className="rounded-2xl border border-purple-200 bg-white p-6 space-y-3">
+                    <p className="text-xs font-bold text-[#5B21B6]">Pergunta ({item.mode}): {item.prompt}</p>
+                    <div className="text-sm leading-relaxed text-stone-800 whitespace-pre-line">{item.answer}</div>
+                    {item.justification && (
+                      <div className="rounded-xl border border-purple-100 bg-[#FAF7FF] p-3 text-xs text-[#2E1065]">
+                        <strong>Justificação técnica:</strong> {item.justification}
+                      </div>
+                    )}
+                    {item.recommendedActions.length > 0 && (
+                      <div className="text-xs text-stone-700">
+                        <strong className="text-[#2E1065]">Acções recomendadas:</strong>
+                        <ul className="mt-1 list-disc pl-5 space-y-0.5">
+                          {item.recommendedActions.map((act, i) => (
+                            <li key={i}>{act}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                ))}
+
+                {tab === 'ai_reports' && (
+                  <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <h3 className="text-base font-bold text-stone-950">Exportação Oficial CSV / PDF</h3>
+                      <button
+                        type="button"
+                        onClick={() => window.print()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-4 py-2 text-xs font-semibold text-white"
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                        Imprimir / PDF
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {[
+                        { id: 'members', label: 'Relatório de Membros e Adesões' },
+                        { id: 'projects', label: 'Relatório de Projectos' },
+                        { id: 'events', label: 'Relatório de Eventos' },
+                        { id: 'companies', label: 'Relatório de Empresas Apoiantes' },
+                      ].map((rep) => (
+                        <div key={rep.id} className="flex items-center justify-between rounded-xl border border-stone-200 bg-[#FAF7FF] p-4">
+                          <span className="text-sm font-medium text-stone-900">{rep.label}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadCsv(rep.id)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-800"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            CSV
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {aiInsights && (
+                  <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-3">
+                    <h3 className="text-sm font-bold text-stone-950">Registo de Consultas ORERA AI ({aiInsights.aiLogs.length})</h3>
+                    <div className="divide-y divide-stone-100 text-xs">
+                      {aiInsights.aiLogs.slice(0, 10).map((log) => (
+                        <div key={log.id} className="py-2.5">
+                          <p className="font-semibold text-[#4C1D95]">
+                            [{log.mode}] {log.prompt}
+                          </p>
+                          <p className="mt-0.5 text-stone-600 line-clamp-2">{log.responseSummary}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ============================================================== */}
+            {/* 4. COMUNIDADE (GRUPOS, CONVERSAS, DENÚNCIAS, MODERAÇÃO)        */}
+            {/* ============================================================== */}
+            {tab === 'comm_groups' && (
+              <div className="space-y-6">
+                <form onSubmit={handleCreateGroup} className="rounded-xl border border-stone-200 bg-white p-6 space-y-3">
+                  <h2 className="text-lg font-semibold text-stone-950">Criar Grupo Privado de Membros</h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
+                      type="text"
+                      required
+                      value={newGroupName}
+                      onChange={(e) => setNewGroupName(e.target.value)}
+                      placeholder="Nome do grupo *"
+                      className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                    />
+                    <input
+                      type="text"
+                      value={newGroupDesc}
+                      onChange={(e) => setNewGroupDesc(e.target.value)}
+                      placeholder="Finalidade / descrição do grupo"
+                      className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <button type="submit" className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white">
+                    Criar Sala Privada
+                  </button>
+                </form>
+
+                <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-3">
+                  <h3 className="text-base font-semibold text-stone-950">Grupos Activos ({moderation?.groups.length ?? 0})</h3>
+                  <div className="divide-y divide-stone-100 text-sm">
+                    {(moderation?.groups ?? []).map((g) => (
+                      <div key={g.id} className="py-3 flex items-center justify-between gap-3">
+                        <div>
+                          <p className="font-semibold text-stone-900">{g.name}</p>
+                          <p className="text-xs text-stone-500">{g.description || 'Grupo privado exclusivo para membros ORERA'}</p>
+                        </div>
+                        <span className="text-xs font-mono text-[#5B21B6]">ID #{g.id}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {tab === 'comm_messages' && (
+              <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+                <h2 className="text-lg font-semibold text-stone-950">Mensagens Recentes da Comunidade</h2>
+                <div className="divide-y divide-stone-100 text-xs">
+                  {(moderation?.recentMessages ?? []).map((m) => (
+                    <div key={m.id} className="py-3 flex items-start justify-between gap-3">
+                      <div>
+                        <p className="font-semibold text-stone-900">
+                          {m.senderName} · Sala #{m.groupId} · <span className="text-[#5B21B6]">{m.moderationStatus}</span>
+                          {m.isHidden && <span className="ml-2 text-red-700">(Ocultada)</span>}
+                        </p>
+                        <p className="mt-1 text-stone-700">{m.content}</p>
+                      </div>
+                      <span className="text-stone-400 tabular-nums shrink-0">
+                        {new Date(m.createdAt).toLocaleString('pt-PT')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {tab === 'comm_reports' && (
+              <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+                <h2 className="text-lg font-semibold text-stone-950">Denúncias de Mensagens ({moderation?.reports.length ?? 0})</h2>
+                {(moderation?.reports ?? []).length === 0 ? (
+                  <p className="py-6 text-center text-sm text-stone-500">Nenhuma denúncia submetida pelos membros.</p>
+                ) : (
+                  <div className="divide-y divide-stone-100 text-xs">
+                    {(moderation?.reports ?? []).map((r) => (
+                      <div key={r.id} className="py-3 space-y-1">
+                        <p className="font-semibold text-stone-900">
+                          Denunciado por {r.reporterName} · Estado: <span className="text-[#5B21B6]">{r.status}</span>
+                        </p>
+                        <p className="text-stone-600">Motivo: {r.reason}</p>
+                        <p className="rounded-lg bg-stone-50 p-2 text-stone-800">{r.messageContent}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {tab === 'comm_moderation' && (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-purple-200 bg-[#FAF7FF] p-4 text-xs text-[#2E1065]">
+                  <strong>Moderação Contextual com Supervisão Humana:</strong> A IA distingue pedidos de ajuda/SOS, debates educativos e linguagem figurada de assédio real. Nenhuma conta Gmail é bloqueada automaticamente; cabe sempre ao administrador validar e decidir.
+                </div>
+
+                {(moderation?.cases ?? []).length === 0 ? (
+                  <div className="rounded-xl border border-stone-200 bg-white p-8 text-center text-sm text-stone-500">
+                    Nenhum caso pendente de revisão contextual.
+                  </div>
+                ) : (
+                  (moderation?.cases ?? []).map((c) => (
+                    <div key={c.id} className="rounded-xl border border-stone-200 bg-white p-5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-bold text-stone-900">
+                            Caso #{c.id} · {c.targetUserName || `Utilizador #${c.targetUserId}`}
+                          </p>
+                          <p className="text-xs text-stone-500">
+                            Estado: <strong className="text-[#5B21B6]">{c.aiStatus}</strong> · Risco contextual: {c.aiRiskScore}/100
+                          </p>
+                        </div>
+                        <span className="text-xs text-stone-400 tabular-nums">
+                          {new Date(c.createdAt).toLocaleString('pt-PT')}
+                        </span>
+                      </div>
+
+                      {c.messageContent && (
+                        <p className="rounded-lg bg-stone-50 p-3 text-xs text-stone-800">
+                          <strong>Conteúdo:</strong> {c.messageContent}
+                        </p>
+                      )}
+                      <p className="text-xs text-stone-700">
+                        <strong>Análise ORERA AI:</strong> {c.aiAnalysis}
+                      </p>
+
+                      {c.appealText && (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                          <strong>Recurso do Membro ({c.appealStatus || 'pendente'}):</strong> {c.appealText}
+                        </div>
+                      )}
+
+                      {c.humanDecision && (
+                        <p className="text-xs font-semibold text-emerald-700">
+                          Decisão humana registada: {c.humanDecision} ({c.actionTaken})
+                        </p>
+                      )}
+
+                      <div className="border-t border-stone-100 pt-3 space-y-2">
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="text"
+                            value={modDecisionNotes[c.id] ?? ''}
+                            onChange={(e) =>
+                              setModDecisionNotes((prev) => ({ ...prev, [c.id]: e.target.value }))
+                            }
+                            placeholder="Nota explicativa / orientação educativa ao membro (opcional)..."
+                            className="flex-1 rounded-lg border border-stone-300 px-3 py-1.5 text-xs"
+                          />
+                          <input
+                            type="number"
+                            min={1}
+                            max={90}
+                            value={modRestrictDays[c.id] ?? 3}
+                            onChange={(e) =>
+                              setModRestrictDays((prev) => ({ ...prev, [c.id]: Number(e.target.value) || 3 }))
+                            }
+                            className="w-24 rounded-lg border border-stone-300 px-2.5 py-1.5 text-xs"
+                            title="Dias de restrição no chat"
+                          />
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleModerationDecision(c.id, 'arquivar_normal')}
+                            className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800"
+                          >
+                            Arquivar como Normal
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleModerationDecision(c.id, 'aviso_educativo')}
+                            className="rounded-lg border border-purple-200 bg-purple-50 px-3 py-1.5 text-xs font-semibold text-[#4C1D95]"
+                          >
+                            Aviso Educativo
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleModerationDecision(c.id, 'ocultar_mensagem')}
+                            className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800"
+                          >
+                            Ocultar Mensagem
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleModerationDecision(c.id, 'restringir_chat')}
+                            className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white"
+                          >
+                            Restringir Chat ({modRestrictDays[c.id] ?? 3}d)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleModerationDecision(c.id, 'suspender_membro')}
+                            className="rounded-lg bg-red-700 px-3 py-1.5 text-xs font-semibold text-white"
+                          >
+                            Suspender Membro
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {/* ============================================================== */}
+            {/* 5. CONTEÚDOS                                                   */}
+            {/* ============================================================== */}
+            {tab === 'news' && (
+              <div className="space-y-6">
+                <form onSubmit={handleCreateNews} className="rounded-xl border border-stone-200 bg-white p-6 space-y-3">
+                  <h2 className="text-lg font-semibold text-stone-950">Publicar Notícia</h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input type="text" required value={newsTitle} onChange={(e) => setNewsTitle(e.target.value)} placeholder="Título da notícia *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <input type="text" required value={newsCat} onChange={(e) => setNewsCat(e.target.value)} placeholder="Categoria" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  </div>
+                  <input type="text" required value={newsExcerpt} onChange={(e) => setNewsExcerpt(e.target.value)} placeholder="Resumo breve *" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <textarea required rows={3} value={newsContent} onChange={(e) => setNewsContent(e.target.value)} placeholder="Corpo completo da notícia *" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <button type="submit" className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white">Publicar Notícia</button>
+                </form>
+
+                <div className="rounded-xl border border-stone-200 bg-white p-6 divide-y divide-stone-100">
+                  {publicData.news.map((n) => (
+                    <div key={n.id} className="py-3 flex items-center justify-between gap-4">
+                      <div>
+                        <p className="text-sm font-medium text-stone-900">{n.title}</p>
+                        <p className="text-xs text-stone-500">{n.category} · {n.publishedAt}</p>
+                      </div>
+                      <button type="button" onClick={() => handleDeleteNews(n.id)} className="text-xs text-red-700 hover:underline">
+                        Eliminar
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {tab === 'projects' && (
+              <div className="space-y-6">
+                <form onSubmit={handleCreateProject} className="rounded-xl border border-stone-200 bg-white p-6 space-y-3">
+                  <h2 className="text-lg font-semibold text-stone-950">Novo Projecto</h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <input type="text" required value={projTitle} onChange={(e) => setProjTitle(e.target.value)} placeholder="Título do projecto *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <input type="text" required value={projCat} onChange={(e) => setProjCat(e.target.value)} placeholder="Categoria *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <input type="text" required value={projLocation} onChange={(e) => setProjLocation(e.target.value)} placeholder="Localização *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <textarea required rows={2} value={projDesc} onChange={(e) => setProjDesc(e.target.value)} placeholder="Descrição *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <textarea required rows={2} value={projObj} onChange={(e) => setProjObj(e.target.value)} placeholder="Objectivos *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <select value={projStatus} onChange={(e) => setProjStatus(e.target.value)} className="rounded-lg border border-stone-300 px-3 py-2 text-sm">
+                      {['Planeado', 'Em execução', 'Suspenso', 'Concluído'].map((s) => (
+                        <option key={s} value={s}>{s}</option>
+                      ))}
+                    </select>
+                    <button type="submit" className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white">Criar Projecto</button>
+                  </div>
+                </form>
+
+                <div className="rounded-xl border border-stone-200 bg-white p-6 divide-y divide-stone-200">
+                  {publicData.projects.map((p) => (
+                    <div key={p.id} className="py-3 flex items-center justify-between gap-4">
+                      <div>
+                        <p className="text-sm font-semibold text-stone-900">{p.title}</p>
+                        <p className="text-xs text-stone-500">{p.category} · {p.status} · {p.location}</p>
+                      </div>
+                      <button type="button" onClick={() => handleDeleteProject(p.id)} className="inline-flex items-center gap-1 rounded border border-red-200 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50">
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Eliminar
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {tab === 'events' && (
+              <div className="space-y-6">
+                <form onSubmit={handleCreateEvent} className="rounded-xl border border-stone-200 bg-white p-6 space-y-3">
+                  <h2 className="text-lg font-semibold text-stone-950">Criar Evento</h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <input type="text" required value={evTitle} onChange={(e) => setEvTitle(e.target.value)} placeholder="Título do evento *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <input type="date" required value={evDate} onChange={(e) => setEvDate(e.target.value)} className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <input type="text" required value={evLoc} onChange={(e) => setEvLoc(e.target.value)} placeholder="Local *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input type="time" value={evTime} onChange={(e) => setEvTime(e.target.value)} className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <input type="number" value={evMax} onChange={(e) => setEvMax(e.target.value)} placeholder="Limite de participantes (opcional)" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  </div>
+                  <textarea required rows={2} value={evDesc} onChange={(e) => setEvDesc(e.target.value)} placeholder="Descrição do evento *" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <button type="submit" className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white">Publicar Evento</button>
+                </form>
+
+                <div className="rounded-xl border border-stone-200 bg-white p-6 divide-y divide-stone-100">
+                  {publicData.events.map((ev) => (
+                    <div key={ev.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-semibold text-stone-900">{ev.title}</p>
+                        <p className="text-xs text-stone-500 tabular-nums">
+                          {ev.eventDate} · {ev.location} · Estado: {ev.status} · Inscritas: {ev.registeredCount ?? 0}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <select value={ev.status} onChange={(e) => handleUpdateEventStatus(ev.id, e.target.value)} className="rounded border border-stone-300 px-2 py-1 text-xs font-medium text-stone-800">
+                          <option value="Publicado">Publicado</option>
+                          <option value="Concluído">Concluído</option>
+                          <option value="Cancelado">Cancelado</option>
+                        </select>
+                        <button type="button" onClick={() => handleViewRegistrations(ev.id)} className="rounded border border-stone-300 px-3 py-1 text-xs font-semibold text-stone-700">
+                          Ver Inscritas
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  {eventRegs && (
+                    <div className="pt-4 mt-2">
+                      <p className="text-xs font-semibold text-[#4C1D95]">Inscritas no Evento #{eventRegs.eventId} ({eventRegs.rows.length})</p>
+                      <ul className="mt-2 space-y-1 text-xs text-stone-700">
+                        {eventRegs.rows.map((r) => (
+                          <li key={r.id}>· {r.participantName} ({r.participantEmail})</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tab === 'gallery' && (
+              <div className="space-y-6">
+                <form onSubmit={handleCreateGalleryItem} className="rounded-xl border border-stone-200 bg-white p-6 space-y-3">
+                  <h2 className="text-lg font-semibold text-stone-950">Adicionar Fotografia à Galeria Pública</h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <input type="text" required value={galTitle} onChange={(e) => setGalTitle(e.target.value)} placeholder="Título *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <input type="text" value={galAlbum} onChange={(e) => setGalAlbum(e.target.value)} placeholder="Álbum" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <input type="text" value={galCat} onChange={(e) => setGalCat(e.target.value)} placeholder="Categoria" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input type="url" required value={galUrl} onChange={(e) => setGalUrl(e.target.value)} placeholder="URL HTTPS ou Data URL da imagem *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <input type="text" value={galCaption} onChange={(e) => setGalCaption(e.target.value)} placeholder="Legenda" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  </div>
+                  <button type="submit" className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white">Publicar na Galeria</button>
+                </form>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {publicData.gallery.map((g) => (
+                    <div key={g.id} className="rounded-xl border border-stone-200 bg-white overflow-hidden">
+                      <img src={resolveAssetUrl(g.mediaUrl)} alt={g.title} className="h-44 w-full object-cover" />
+                      <div className="p-3 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-[#5B21B6]">{g.album} · {g.category}</p>
+                          <p className="text-sm font-semibold text-stone-900 truncate">{g.title}</p>
+                        </div>
+                        <button type="button" onClick={() => handleDeleteGalleryItem(g.id)} className="text-xs font-semibold text-red-700 hover:underline shrink-0">
+                          Remover
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {tab === 'carousel' && (
+              <div className="space-y-6">
+                <form onSubmit={handleAddHeroSlide} className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+                  <div>
+                    <h2 className="text-lg font-semibold text-stone-950">Carrossel da Página Inicial (10s)</h2>
+                    <p className="text-xs text-stone-500 mt-0.5">Carregue fotografias ou remova imagens exibidas no fundo do banner principal.</p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-purple-300 bg-[#FAF7FF] px-4 py-3 text-xs font-semibold text-[#4C1D95] hover:bg-purple-50">
+                      <Upload className="h-4 w-4" />
+                      <span>{slideFileData ? 'Fotografia pronta a publicar' : 'Seleccionar imagem (JPEG, PNG, WebP)'}</span>
+                      <input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleHeroSlideFileSelect} className="sr-only" />
+                    </label>
+                    <input
+                      type="url"
+                      value={slideUrl}
+                      onChange={(e) => {
+                        setSlideUrl(e.target.value);
+                        if (e.target.value) setSlideFileData('');
+                      }}
+                      placeholder="Ou colar URL HTTPS..."
+                      className="w-full rounded-lg border border-stone-300 px-3 py-2.5 text-sm"
+                    />
+                  </div>
+                  <input type="text" value={slideAlt} onChange={(e) => setSlideAlt(e.target.value)} placeholder="Descrição da fotografia" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <button type="submit" disabled={slideUploading || (!slideFileData && !slideUrl.trim())} className="rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-50">
+                    {slideUploading ? 'A guardar...' : 'Adicionar Fotografia ao Carrossel'}
+                  </button>
+                </form>
+
+                <div className="rounded-xl border border-stone-200 bg-white p-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {heroSlides.map((slide, index) => (
+                    <div key={slide.id} className="overflow-hidden rounded-xl border border-stone-200 bg-[#FAF9FC]">
+                      <img src={resolveAssetUrl(slide.image)} alt={slide.alt} className="aspect-[16/9] w-full object-cover" />
+                      <div className="flex items-center justify-between gap-3 p-3">
+                        <p className="truncate text-xs font-medium text-stone-700">#{index + 1} · {slide.alt}</p>
+                        <button type="button" disabled={heroSlides.length <= 1} onClick={() => handleDeleteHeroSlide(slide.id)} className="text-xs font-semibold text-red-700 disabled:opacity-40">
+                          Remover
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {tab === 'documents' && (
+              <div className="space-y-6">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  <form onSubmit={handleCreateAnnouncement} className="rounded-xl border border-stone-200 bg-white p-5 space-y-3">
+                    <h3 className="text-base font-semibold text-stone-950">Publicar Comunicado</h3>
+                    <input type="text" required value={annTitle} onChange={(e) => setAnnTitle(e.target.value)} placeholder="Título *" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <select value={annAudience} onChange={(e) => setAnnAudience(e.target.value)} className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm">
+                      <option value="todos">Todos (Público e Membros)</option>
+                      <option value="membros">Apenas Membros</option>
+                    </select>
+                    <textarea required rows={2} value={annContent} onChange={(e) => setAnnContent(e.target.value)} placeholder="Texto do comunicado *" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <button type="submit" className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white">Publicar Comunicado</button>
+                  </form>
+
+                  <form onSubmit={handleCreateDocument} className="rounded-xl border border-stone-200 bg-white p-5 space-y-3">
+                    <h3 className="text-base font-semibold text-stone-950">Adicionar Documento</h3>
+                    <input type="text" required value={docTitle} onChange={(e) => setDocTitle(e.target.value)} placeholder="Título do documento *" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <div className="grid grid-cols-2 gap-2">
+                      <select value={docCat} onChange={(e) => setDocCat(e.target.value)} className="rounded-lg border border-stone-300 px-3 py-2 text-sm">
+                        <option value="Relatório">Relatório</option>
+                        <option value="Estatutos">Estatutos</option>
+                        <option value="Manual">Manual</option>
+                        <option value="Política">Política</option>
+                      </select>
+                      <select value={docVis} onChange={(e) => setDocVis(e.target.value)} className="rounded-lg border border-stone-300 px-3 py-2 text-sm">
+                        <option value="publico">Público</option>
+                        <option value="membros">Membros</option>
+                      </select>
+                    </div>
+                    <textarea required rows={2} value={docDesc} onChange={(e) => setDocDesc(e.target.value)} placeholder="Descrição *" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <button type="submit" className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white">Guardar Documento</button>
+                  </form>
+                </div>
+              </div>
+            )}
+
+            {/* ============================================================== */}
+            {/* 6. GESTÃO INSTITUCIONAL                                        */}
+            {/* ============================================================== */}
             {tab === 'candidates' && (
               <div className="rounded-xl border border-stone-200 bg-white p-6">
                 {selectedCandidate ? (
                   <div className="space-y-6">
                     <div className="flex items-center justify-between border-b border-stone-100 pb-4">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedCandidate(null)}
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4C1D95] hover:underline"
-                      >
-                        <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                      <button type="button" onClick={() => setSelectedCandidate(null)} className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#4C1D95] hover:underline">
+                        <ArrowLeft className="h-4 w-4" />
                         Voltar à lista de candidatos
                       </button>
                       {selectedCandidate.createdAt && (
                         <span className="text-xs text-stone-400 tabular-nums">
-                          Enviado em{' '}
                           {new Date(selectedCandidate.createdAt).toLocaleString('pt-PT')}
                         </span>
                       )}
                     </div>
-
-                    <div className="flex items-center gap-4">
-                      <div className="h-14 w-14 overflow-hidden rounded-full border border-purple-200 bg-purple-50 flex items-center justify-center shrink-0">
-                        {selectedCandidate.avatarUrl ? (
-                          <img
-                            src={selectedCandidate.avatarUrl}
-                            alt={selectedCandidate.displayName}
-                            referrerPolicy="no-referrer"
-                            className="h-full w-full object-cover"
-                          />
-                        ) : (
-                          <Users className="h-6 w-6 text-[#5B21B6]" aria-hidden="true" />
-                        )}
-                      </div>
-                      <div>
-                        <h2 className="text-xl font-bold text-stone-950">
-                          {selectedCandidate.displayName}
-                        </h2>
-                        <p className="text-xs text-stone-500">
-                          {selectedCandidate.email}
-                        </p>
-                      </div>
-                    </div>
-
-                    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4 rounded-xl border border-stone-100 bg-[#FAF9FC] p-4 text-sm">
-                      <div>
-                        <dt className="text-xs font-semibold text-stone-500">Modalidade Pretendida</dt>
-                        <dd className="mt-0.5 font-medium text-stone-900 capitalize">
-                          {selectedCandidate.memberType || 'membro'}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-xs font-semibold text-stone-500">Nº de Celular</dt>
-                        <dd className="mt-0.5 font-mono text-stone-900">
-                          {selectedCandidate.phone || 'Não informado'}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-xs font-semibold text-stone-500">Província / Distrito</dt>
-                        <dd className="mt-0.5 text-stone-900">
-                          {[selectedCandidate.province, selectedCandidate.district]
-                            .filter(Boolean)
-                            .join(' · ') || 'Não informado'}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-xs font-semibold text-stone-500">Consentimento Fotográfico / Menor</dt>
-                        <dd className="mt-0.5 text-stone-900">
-                          {selectedCandidate.photoConsent ? 'Imagem autorizada' : 'Sem autorização de imagem'}
-                          {selectedCandidate.isMinor
-                            ? selectedCandidate.guardianConsent
-                              ? ' · Menor (encarregado verificado)'
-                              : ' · Menor de 18 anos'
-                            : ''}
-                        </dd>
-                      </div>
-                      <div className="sm:col-span-2">
-                        <dt className="text-xs font-semibold text-stone-500">Motivação para Aderir</dt>
-                        <dd className="mt-1 whitespace-pre-line text-stone-800 leading-relaxed">
-                          {selectedCandidate.motivation || 'Sem motivação registada.'}
-                        </dd>
-                      </div>
-                      {selectedCandidate.skills && (
-                        <div className="sm:col-span-2">
-                          <dt className="text-xs font-semibold text-stone-500">Competências &amp; Disponibilidade</dt>
-                          <dd className="mt-1 text-stone-800">{selectedCandidate.skills}</dd>
-                        </div>
-                      )}
-                      {selectedCandidate.bio && (
-                        <div className="sm:col-span-2">
-                          <dt className="text-xs font-semibold text-stone-500">Apresentação</dt>
-                          <dd className="mt-1 text-stone-800">{selectedCandidate.bio}</dd>
-                        </div>
-                      )}
-                    </dl>
-
-                    <div className="flex flex-wrap items-center justify-end gap-3 border-t border-stone-100 pt-4">
-                      <button
-                        type="button"
-                        disabled={candidateSaving}
-                        onClick={() => handleMemberStatus(selectedCandidate.membershipId, 'rejeitado')}
-                        className="inline-flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-5 py-2.5 text-sm font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
-                      >
-                        <XCircle className="h-4 w-4" aria-hidden="true" />
+                    <h2 className="text-xl font-bold text-stone-950">{selectedCandidate.displayName}</h2>
+                    <p className="text-xs text-stone-500">{selectedCandidate.email} · {selectedCandidate.memberType}</p>
+                    <p className="rounded-xl bg-[#FAF9FC] p-4 text-sm text-stone-800">{selectedCandidate.motivation || 'Sem motivação registada.'}</p>
+                    <div className="flex justify-end gap-3">
+                      <button type="button" disabled={candidateSaving} onClick={() => handleMemberStatus(selectedCandidate.membershipId, 'rejeitado')} className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700">
+                        <XCircle className="h-4 w-4" />
                         Rejeitar
                       </button>
-                      <button
-                        type="button"
-                        disabled={candidateSaving}
-                        onClick={() => handleMemberStatus(selectedCandidate.membershipId, 'aprovado')}
-                        className="inline-flex items-center gap-2 rounded-lg bg-[#4C1D95] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#3B0764] disabled:opacity-50"
-                      >
-                        <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                      <button type="button" disabled={candidateSaving} onClick={() => handleMemberStatus(selectedCandidate.membershipId, 'aprovado')} className="inline-flex items-center gap-1.5 rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white">
+                        <CheckCircle2 className="h-4 w-4" />
                         Aceitar Membro
                       </button>
                     </div>
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    <div>
-                      <h2 className="text-lg font-semibold text-stone-950">Candidatos a Membro</h2>
-                      <p className="mt-0.5 text-xs text-stone-500">
-                        Candidaturas pendentes por ordem cronológica de envio. Clique num nome para analisar e decidir.
-                      </p>
-                    </div>
-
+                    <h2 className="text-lg font-semibold text-stone-950">Candidatos a Membro ({pendingCandidates.length})</h2>
                     {pendingCandidates.length === 0 ? (
-                      <p className="py-10 text-center text-sm text-stone-500">
-                        Não existem candidatos pendentes neste momento.
-                      </p>
+                      <p className="py-8 text-center text-sm text-stone-500">Não existem candidatos pendentes neste momento.</p>
                     ) : (
-                      <ol className="divide-y divide-stone-100 rounded-xl border border-stone-200 bg-white">
-                        {pendingCandidates.map((candidate) => (
-                          <li key={candidate.membershipId}>
-                            <button
-                              type="button"
-                              onClick={() => setSelectedCandidate(candidate)}
-                              className="w-full px-4 py-3.5 text-left text-sm font-medium text-stone-900 hover:bg-purple-50/70 transition-colors"
-                            >
-                              {candidate.displayName}
+                      <ol className="divide-y divide-stone-100 rounded-xl border border-stone-200">
+                        {pendingCandidates.map((c) => (
+                          <li key={c.membershipId}>
+                            <button type="button" onClick={() => setSelectedCandidate(c)} className="w-full px-4 py-3 text-left text-sm font-medium text-stone-900 hover:bg-purple-50">
+                              {c.displayName}
                             </button>
                           </li>
                         ))}
@@ -944,866 +2253,345 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
               </div>
             )}
 
-            {/* CARROSSEL HERO (UPLOAD & GESTÃO DE FOTOS) */}
-            {tab === 'carousel' && (
-              <div className="space-y-6">
-                <form
-                  onSubmit={handleAddHeroSlide}
-                  className="rounded-xl border border-stone-200 bg-white p-6 space-y-4"
-                >
-                  <div>
-                    <h2 className="text-lg font-semibold text-stone-950">
-                      Carrossel da Página Inicial (Transição Automática a cada 10s)
-                    </h2>
-                    <p className="text-xs text-stone-500 mt-0.5">
-                      Carregue fotografias ou remova imagens exibidas no fundo do banner principal da ORERA.
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <label className="block text-xs font-semibold text-stone-700 mb-1.5">
-                        Carregar Fotografia do Dispositivo
-                      </label>
-                      <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-purple-300 bg-[#FAF7FF] px-4 py-3 text-xs font-semibold text-[#4C1D95] hover:bg-purple-50 transition-colors">
-                        <Upload className="h-4 w-4" aria-hidden="true" />
-                        <span>
-                          {slideFileData ? 'Fotografia pronta a publicar' : 'Seleccionar imagem (JPEG, PNG, WebP)'}
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp"
-                          onChange={handleHeroSlideFileSelect}
-                          className="sr-only"
-                        />
-                      </label>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-stone-700 mb-1.5">
-                        Ou colar URL externo (HTTPS)
-                      </label>
-                      <input
-                        type="url"
-                        value={slideUrl}
-                        onChange={(e) => {
-                          setSlideUrl(e.target.value);
-                          if (e.target.value) setSlideFileData('');
-                        }}
-                        placeholder="https://..."
-                        className="w-full rounded-lg border border-stone-300 px-3 py-2.5 text-sm"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-700 mb-1">
-                      Descrição da Fotografia (Acessibilidade)
-                    </label>
-                    <input
-                      type="text"
-                      value={slideAlt}
-                      onChange={(e) => setSlideAlt(e.target.value)}
-                      placeholder="Ex.: Encontro comunitário de liderança feminina ORERA"
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-
-                  {slideFileData && (
-                    <div className="relative h-36 w-full max-w-sm overflow-hidden rounded-xl border border-purple-200">
-                      <img
-                        src={slideFileData}
-                        alt="Pré-visualização do banner"
-                        className="h-full w-full object-cover"
-                      />
-                    </div>
-                  )}
-
-                  <button
-                    type="submit"
-                    disabled={slideUploading || (!slideFileData && !slideUrl.trim())}
-                    className="inline-flex items-center gap-2 rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#3B0764] disabled:opacity-50"
-                  >
-                    <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                    {slideUploading ? 'A guardar...' : 'Adicionar Fotografia ao Carrossel'}
-                  </button>
-                </form>
-
-                <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
-                  <h3 className="text-base font-semibold text-stone-950">
-                    Fotografias Activas no Carrossel ({heroSlides.length})
-                  </h3>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {heroSlides.map((slide, index) => (
-                      <div
-                        key={slide.id}
-                        className="overflow-hidden rounded-xl border border-stone-200 bg-[#FAF9FC]"
-                      >
-                        <div className="aspect-[16/9] w-full overflow-hidden bg-purple-100">
-                          <img
-                            src={resolveAssetUrl(slide.image)}
-                            alt={slide.alt}
-                            className="h-full w-full object-cover"
-                          />
-                        </div>
-                        <div className="flex items-center justify-between gap-3 p-3">
-                          <div className="min-w-0">
-                            <p className="text-[11px] font-bold uppercase text-[#5B21B6]">
-                              Slide #{index + 1}
-                            </p>
-                            <p className="truncate text-xs text-stone-700">{slide.alt}</p>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={heroSlides.length <= 1}
-                            onClick={() => handleDeleteHeroSlide(slide.id)}
-                            title={
-                              heroSlides.length <= 1
-                                ? 'Mantenha pelo menos 1 foto no carrossel'
-                                : 'Remover fotografia do carrossel'
-                            }
-                            className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-40 shrink-0"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            Remover
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* PEDIDOS SOS CONFIDENCIAIS */}
-            {tab === 'sos' && (
-              <div className="space-y-4">
-                <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-900">
-                  <strong>Área Confidencial:</strong> Pedidos de socorro enviados através do botão
-                  público de violência. Contacte o número de telemóvel listado com máxima urgência
-                  e discrição.
-                </div>
-
-                {sosList.length === 0 ? (
-                  <div className="rounded-xl border border-stone-200 bg-white p-8 text-center text-sm text-stone-500">
-                    Nenhum pedido de socorro registado até ao momento.
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {sosList.map((sr) => (
-                      <div
-                        key={sr.id}
-                        className="rounded-xl border border-stone-200 bg-white p-5 space-y-2"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-3">
-                            <span className="font-mono text-sm font-bold text-red-700">
-                              {sr.referenceCode}
-                            </span>
-                            <span className="text-xs font-semibold text-stone-700">
-                              {sr.violenceType} · Urgência: {sr.urgency}
-                            </span>
-                          </div>
-                          <span className="text-xs font-semibold text-[#4C1D95]">
-                            Estado: {sr.status}
-                          </span>
-                        </div>
-
-                        <p className="text-sm font-semibold text-stone-900">
-                          Telemóvel para contacto: <span className="font-mono">{sr.phone}</span>
-                          {sr.reporterName ? ` · Nome/Iniciais: ${sr.reporterName}` : ''}
-                          {sr.location ? ` · Local: ${sr.location}` : ''}
-                        </p>
-                        <p className="text-sm text-stone-700 bg-stone-50 rounded-lg p-3">
-                          {sr.description}
-                        </p>
-                        {sr.confidentialNotes && (
-                          <p className="text-xs text-stone-600">
-                            <strong>Notas internas:</strong> {sr.confidentialNotes}
-                          </p>
-                        )}
-                        <div className="flex items-center justify-between pt-2 text-xs text-stone-500">
-                          <span>Recebido em {new Date(sr.createdAt).toLocaleString('pt-PT')}</span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingSos(sr);
-                              setSosStatus(sr.status);
-                              setSosAssigned(sr.assignedTo ?? session.user.displayName);
-                              setSosNotes(sr.confidentialNotes ?? '');
-                            }}
-                            className="rounded-lg bg-[#4C1D95] px-3 py-1.5 font-semibold text-white"
-                          >
-                            Atualizar Atendimento
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {editingSos && (
-                  <form
-                    onSubmit={handleSaveSos}
-                    className="rounded-xl border border-purple-200 bg-white p-5 space-y-3 shadow-sm"
-                  >
-                    <h3 className="text-sm font-bold text-stone-950">
-                      Atualizar Caso {editingSos.referenceCode}
-                    </h3>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <select
-                        value={sosStatus}
-                        onChange={(e) => setSosStatus(e.target.value)}
-                        className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                      >
-                        {['Novo', 'Em Contacto', 'Em Acompanhamento', 'Encaminhado', 'Resolvido'].map(
-                          (s) => (
-                            <option key={s} value={s}>
-                              {s}
-                            </option>
-                          ),
-                        )}
-                      </select>
-                      <input
-                        type="text"
-                        value={sosAssigned}
-                        onChange={(e) => setSosAssigned(e.target.value)}
-                        placeholder="Responsável pelo acompanhamento"
-                        className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                      />
-                    </div>
-                    <textarea
-                      rows={3}
-                      value={sosNotes}
-                      onChange={(e) => setSosNotes(e.target.value)}
-                      placeholder="Notas confidenciais de acompanhamento..."
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                    <div className="flex gap-2">
-                      <button
-                        type="submit"
-                        className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white"
-                      >
-                        Guardar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setEditingSos(null)}
-                        className="rounded-lg border border-stone-300 px-4 py-2 text-xs font-semibold text-stone-700"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </div>
-            )}
-
-            {/* GESTÃO DE MEMBROS */}
             {tab === 'members' && (
               <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <h2 className="text-lg font-semibold text-stone-950">Gestão de Membros</h2>
+                  <h2 className="text-lg font-semibold text-stone-950">Membros &amp; Cartões Digitais</h2>
                   <div className="flex gap-2">
-                    <input
-                      type="search"
-                      value={memberSearch}
-                      onChange={(e) => setMemberSearch(e.target.value)}
-                      placeholder="Pesquisar membro..."
-                      className="rounded-lg border border-stone-300 px-3 py-1.5 text-xs"
-                    />
-                    <button
-                      type="button"
-                      onClick={loadAllAdmin}
-                      className="rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white"
-                    >
-                      Filtrar
-                    </button>
+                    <input type="search" value={memberSearch} onChange={(e) => setMemberSearch(e.target.value)} placeholder="Pesquisar membro..." className="rounded-lg border border-stone-300 px-3 py-1.5 text-xs" />
+                    <button type="button" onClick={loadAllAdmin} className="rounded-lg bg-stone-900 px-3 py-1.5 text-xs font-semibold text-white">Filtrar</button>
                   </div>
                 </div>
-
-                {membersList.length === 0 ? (
-                  <p className="text-sm text-stone-500">Nenhuma candidatura de membro registada.</p>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="border-b border-stone-200 text-stone-500">
-                        <tr>
-                          <th className="py-2.5 pr-3">Membro</th>
-                          <th className="py-2.5 pr-3">Tipo</th>
-                          <th className="py-2.5 pr-3">Candidatura</th>
-                          <th className="py-2.5 pr-3">Cartão / Validade</th>
-                          <th className="py-2.5 pr-3">Estado Cartão</th>
-                          <th className="py-2.5 text-right">Acções</th>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-stone-200 text-stone-500">
+                      <tr>
+                        <th className="py-2 pr-3">Membro</th>
+                        <th className="py-2 pr-3">Estado</th>
+                        <th className="py-2 pr-3">Cartão</th>
+                        <th className="py-2 text-right">Acções</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100">
+                      {membersList.map((m) => (
+                        <tr key={m.membershipId}>
+                          <td className="py-2.5 pr-3">
+                            <p className="font-semibold text-stone-900">{m.displayName}</p>
+                            <p className="text-stone-500">{m.email}</p>
+                          </td>
+                          <td className="py-2.5 pr-3 capitalize">{m.status}</td>
+                          <td className="py-2.5 pr-3 font-mono">{m.cardNumber ?? '—'} ({m.cardStatus ?? 'N/E'})</td>
+                          <td className="py-2.5 text-right space-x-1 whitespace-nowrap">
+                            <button type="button" onClick={() => handleMemberStatus(m.membershipId, 'aprovado')} className="rounded bg-emerald-700 px-2.5 py-1 text-white font-semibold">
+                              Aprovar
+                            </button>
+                            {m.cardNumber && (
+                              <button type="button" onClick={() => handleCardStatusToggle(m.membershipId, m.cardStatus)} className="rounded bg-[#4C1D95] px-2.5 py-1 text-white font-semibold">
+                                {m.cardStatus === 'ativo' ? 'Desactivar' : 'Activar'}
+                              </button>
+                            )}
+                            <button type="button" onClick={() => handleMemberStatus(m.membershipId, 'suspenso')} className="rounded bg-amber-600 px-2.5 py-1 text-white font-semibold">
+                              Suspender
+                            </button>
+                          </td>
                         </tr>
-                      </thead>
-                      <tbody className="divide-y divide-stone-100">
-                        {membersList.map((m) => {
-                          const isCardActive = m.cardStatus === 'ativo';
-                          const statusBadge =
-                            m.status === 'aprovado'
-                              ? 'Candidato Aceite'
-                              : m.status === 'pendente'
-                                ? 'Candidato Pendente'
-                                : m.status;
-                          return (
-                            <tr key={m.membershipId}>
-                              <td className="py-3 pr-3">
-                                <p className="font-semibold text-stone-900">{m.displayName}</p>
-                                <p className="text-stone-500">{m.email}</p>
-                                {m.phone && (
-                                  <p className="text-[11px] text-stone-500 font-mono">{m.phone}</p>
-                                )}
-                              </td>
-                              <td className="py-3 pr-3 capitalize">{m.memberType}</td>
-                              <td className="py-3 pr-3">
-                                <span
-                                  className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-bold ${
-                                    m.status === 'aprovado'
-                                      ? 'bg-emerald-100 text-emerald-800'
-                                      : m.status === 'pendente'
-                                        ? 'bg-amber-100 text-amber-800'
-                                        : 'bg-red-100 text-red-800'
-                                  }`}
-                                >
-                                  {statusBadge}
-                                </span>
-                              </td>
-                              <td className="py-3 pr-3 font-mono">
-                                <p className="font-semibold text-stone-900">
-                                  {m.cardNumber ?? '—'}
-                                </p>
-                                {m.cardExpiresAt && (
-                                  <p className="text-[11px] text-stone-500 tabular-nums">
-                                    Val: {new Date(m.cardExpiresAt).toLocaleDateString('pt-PT')}
-                                  </p>
-                                )}
-                              </td>
-                              <td className="py-3 pr-3">
-                                {m.cardNumber ? (
-                                  <span
-                                    className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-bold ${
-                                      isCardActive
-                                        ? 'bg-[#4C1D95] text-white'
-                                        : 'bg-stone-200 text-stone-700'
-                                    }`}
-                                  >
-                                    {isCardActive ? 'Activo' : 'Inactivo'}
-                                  </span>
-                                ) : (
-                                  <span className="text-stone-400">Não emitido</span>
-                                )}
-                              </td>
-                              <td className="py-3 text-right space-x-1 whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  onClick={() => handleMemberStatus(m.membershipId, 'aprovado')}
-                                  className="rounded bg-emerald-700 px-2.5 py-1 text-white font-semibold hover:bg-emerald-800"
-                                >
-                                  {m.cardNumber ? 'Aprovar' : 'Aprovar e Emitir'}
-                                </button>
-                                {m.cardNumber && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleCardStatusToggle(m.membershipId, m.cardStatus)
-                                    }
-                                    className={`rounded px-2.5 py-1 font-semibold text-white ${
-                                      isCardActive
-                                        ? 'bg-stone-700 hover:bg-stone-800'
-                                        : 'bg-[#4C1D95] hover:bg-[#3B0764]'
-                                    }`}
-                                  >
-                                    {isCardActive ? 'Desactivar Cartão' : 'Activar Cartão'}
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => handleMemberStatus(m.membershipId, 'suspenso')}
-                                  className="rounded bg-amber-600 px-2.5 py-1 text-white font-semibold"
-                                >
-                                  Suspender
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleMemberStatus(m.membershipId, 'rejeitado')}
-                                  className="rounded bg-red-700 px-2.5 py-1 text-white font-semibold"
-                                >
-                                  Rejeitar
-                                </button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* GESTÃO DE PARCEIROS */}
-            {tab === 'partners' && (
-              <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
-                <h2 className="text-lg font-semibold text-stone-950">Gestão de Parceiros</h2>
-                <div className="divide-y divide-stone-200">
-                  {partnersList.map((p) => (
-                    <div
-                      key={p.id}
-                      className="py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-                    >
-                      <div>
-                        <p className="text-xs text-stone-500">
-                          {p.sector} · Estado: <strong>{p.status}</strong>
-                        </p>
-                        <p className="text-sm font-semibold text-stone-900">
-                          {p.organizationName}
-                        </p>
-                        <p className="text-xs text-stone-600">{p.description}</p>
-                      </div>
-                      <div className="flex gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handlePartnerStatus(p.id, 'aprovado')}
-                          className="rounded bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white"
-                        >
-                          Aprovar
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handlePartnerStatus(p.id, 'suspenso')}
-                          className="rounded bg-amber-600 px-2.5 py-1 text-xs font-semibold text-white"
-                        >
-                          Suspender
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handlePartnerStatus(p.id, 'rejeitado')}
-                          className="rounded bg-red-700 px-2.5 py-1 text-xs font-semibold text-white"
-                        >
-                          Rejeitar
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* PROJECTOS */}
-            {tab === 'projects' && (
-              <div className="space-y-6">
-                <form
-                  onSubmit={handleCreateProject}
-                  className="rounded-xl border border-stone-200 bg-white p-6 space-y-3"
-                >
-                  <h2 className="text-lg font-semibold text-stone-950">Novo Projecto</h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <input
-                      type="text"
-                      required
-                      value={projTitle}
-                      onChange={(e) => setProjTitle(e.target.value)}
-                      placeholder="Título do projecto *"
-                      className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                    <input
-                      type="text"
-                      required
-                      value={projCat}
-                      onChange={(e) => setProjCat(e.target.value)}
-                      placeholder="Categoria *"
-                      className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                    <input
-                      type="text"
-                      required
-                      value={projLocation}
-                      onChange={(e) => setProjLocation(e.target.value)}
-                      placeholder="Localização *"
-                      className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <textarea
-                      required
-                      rows={2}
-                      value={projDesc}
-                      onChange={(e) => setProjDesc(e.target.value)}
-                      placeholder="Descrição *"
-                      className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                    <textarea
-                      required
-                      rows={2}
-                      value={projObj}
-                      onChange={(e) => setProjObj(e.target.value)}
-                      placeholder="Objectivos *"
-                      className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div className="flex items-center justify-between gap-3">
-                    <select
-                      value={projStatus}
-                      onChange={(e) => setProjStatus(e.target.value)}
-                      className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    >
-                      {['Planeado', 'Em execução', 'Suspenso', 'Concluído'].map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
                       ))}
-                    </select>
-                    <button
-                      type="submit"
-                      className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white"
-                    >
-                      Criar Projecto
-                    </button>
-                  </div>
-                </form>
-
-                <div className="rounded-xl border border-stone-200 bg-white p-6 divide-y divide-stone-200">
-                  {publicData.projects.map((p) => (
-                    <div key={p.id} className="py-3 flex items-center justify-between gap-4">
-                      <div>
-                        <p className="text-sm font-semibold text-stone-900">{p.title}</p>
-                        <p className="text-xs text-stone-500">
-                          {p.category} · {p.status} · {p.location}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteProject(p.id)}
-                        className="inline-flex items-center gap-1 rounded border border-red-200 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Eliminar
-                      </button>
-                    </div>
-                  ))}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             )}
 
-            {/* CONTEÚDOS (NOTÍCIAS, COMUNICADOS, DOCUMENTOS) */}
-            {tab === 'content' && (
+            {tab === 'companies' && (
               <div className="space-y-6">
-                <form
-                  onSubmit={handleCreateNews}
-                  className="rounded-xl border border-stone-200 bg-white p-6 space-y-3"
-                >
-                  <h2 className="text-lg font-semibold text-stone-950">Publicar Notícia</h2>
+                <form onSubmit={handleCreateCompany} className="rounded-xl border border-stone-200 bg-white p-6 space-y-3">
+                  <h2 className="text-lg font-semibold text-stone-950">Registar Empresa que Apoia a ORERA</h2>
+                  <p className="text-xs text-stone-500">Nenhuma empresa fictícia existe por defeito. Adicione aqui apenas empresas reais verificadas pela administração.</p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <input
-                      type="text"
-                      required
-                      value={newsTitle}
-                      onChange={(e) => setNewsTitle(e.target.value)}
-                      placeholder="Título da notícia *"
-                      className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                    <input
-                      type="text"
-                      required
-                      value={newsCat}
-                      onChange={(e) => setNewsCat(e.target.value)}
-                      placeholder="Categoria"
-                      className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <input
-                    type="text"
-                    required
-                    value={newsExcerpt}
-                    onChange={(e) => setNewsExcerpt(e.target.value)}
-                    placeholder="Resumo breve *"
-                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                  />
-                  <textarea
-                    required
-                    rows={3}
-                    value={newsContent}
-                    onChange={(e) => setNewsContent(e.target.value)}
-                    placeholder="Corpo completo da notícia *"
-                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                  />
-                  <button
-                    type="submit"
-                    className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white"
-                  >
-                    Publicar Notícia
-                  </button>
-                </form>
-
-                <div className="rounded-xl border border-stone-200 bg-white p-6 divide-y divide-stone-100">
-                  <h3 className="pb-2 text-sm font-semibold text-stone-900">
-                    Notícias Publicadas
-                  </h3>
-                  {publicData.news.map((n) => (
-                    <div key={n.id} className="py-3 flex items-center justify-between gap-4">
-                      <div>
-                        <p className="text-sm font-medium text-stone-900">{n.title}</p>
-                        <p className="text-xs text-stone-500">
-                          {n.category} · {n.publishedAt}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteNews(n.id)}
-                        className="text-xs text-red-700 hover:underline"
-                      >
-                        Eliminar
-                      </button>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  <form
-                    onSubmit={handleCreateAnnouncement}
-                    className="rounded-xl border border-stone-200 bg-white p-5 space-y-3"
-                  >
-                    <h3 className="text-base font-semibold text-stone-950">Publicar Comunicado</h3>
-                    <input
-                      type="text"
-                      required
-                      value={annTitle}
-                      onChange={(e) => setAnnTitle(e.target.value)}
-                      placeholder="Título *"
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                    <select
-                      value={annAudience}
-                      onChange={(e) => setAnnAudience(e.target.value)}
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    >
-                      <option value="todos">Todos (Público e Membros)</option>
-                      <option value="membros">Apenas Membros</option>
-                      <option value="parceiros">Apenas Parceiros</option>
-                    </select>
-                    <textarea
-                      required
-                      rows={2}
-                      value={annContent}
-                      onChange={(e) => setAnnContent(e.target.value)}
-                      placeholder="Texto do comunicado *"
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                    <button
-                      type="submit"
-                      className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white"
-                    >
-                      Publicar Comunicado
-                    </button>
-                  </form>
-
-                  <form
-                    onSubmit={handleCreateDocument}
-                    className="rounded-xl border border-stone-200 bg-white p-5 space-y-3"
-                  >
-                    <h3 className="text-base font-semibold text-stone-950">Adicionar Documento</h3>
-                    <input
-                      type="text"
-                      required
-                      value={docTitle}
-                      onChange={(e) => setDocTitle(e.target.value)}
-                      placeholder="Título do documento *"
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                    <div className="grid grid-cols-2 gap-2">
-                      <select
-                        value={docCat}
-                        onChange={(e) => setDocCat(e.target.value)}
-                        className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                      >
-                        <option value="Relatório">Relatório</option>
-                        <option value="Estatutos">Estatutos</option>
-                        <option value="Manual">Manual</option>
-                        <option value="Política">Política</option>
-                      </select>
-                      <select
-                        value={docVis}
-                        onChange={(e) => setDocVis(e.target.value)}
-                        className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                      >
-                        <option value="publico">Público</option>
-                        <option value="membros">Membros</option>
-                        <option value="parceiros">Parceiros</option>
-                      </select>
-                    </div>
-                    <textarea
-                      required
-                      rows={2}
-                      value={docDesc}
-                      onChange={(e) => setDocDesc(e.target.value)}
-                      placeholder="Descrição *"
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                    <button
-                      type="submit"
-                      className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white"
-                    >
-                      Guardar Documento
-                    </button>
-                  </form>
-                </div>
-              </div>
-            )}
-
-                {/* EVENTOS */}
-            {tab === 'events' && (
-              <div className="space-y-6">
-                <form
-                  onSubmit={handleCreateEvent}
-                  className="rounded-xl border border-stone-200 bg-white p-6 space-y-3"
-                >
-                  <h2 className="text-lg font-semibold text-stone-950">Criar Evento</h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <input
-                      type="text"
-                      required
-                      value={evTitle}
-                      onChange={(e) => setEvTitle(e.target.value)}
-                      placeholder="Título do evento *"
-                      className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                    <input
-                      type="date"
-                      required
-                      value={evDate}
-                      onChange={(e) => setEvDate(e.target.value)}
-                      className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                    <input
-                      type="text"
-                      required
-                      value={evLoc}
-                      onChange={(e) => setEvLoc(e.target.value)}
-                      placeholder="Local *"
-                      className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
+                    <input type="text" required value={coName} onChange={(e) => setCoName(e.target.value)} placeholder="Nome da empresa / instituição *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <input type="text" required value={coType} onChange={(e) => setCoType(e.target.value)} placeholder="Tipo de apoio (Ex: Material escolar, Bolsas)" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <input
-                      type="time"
-                      value={evTime}
-                      onChange={(e) => setEvTime(e.target.value)}
-                      className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                    <input
-                      type="number"
-                      value={evMax}
-                      onChange={(e) => setEvMax(e.target.value)}
-                      placeholder="Limite de participantes (opcional)"
-                      className="rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
+                    <input type="url" value={coWebsite} onChange={(e) => setCoWebsite(e.target.value)} placeholder="Website oficial (https://...)" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <div className="flex gap-2">
+                      <input type="url" value={coLogoUrl} onChange={(e) => setCoLogoUrl(e.target.value)} placeholder="URL do logótipo (opcional)" className="flex-1 rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                      <label className="cursor-pointer rounded-lg border border-purple-200 bg-purple-50 px-3 py-2 text-xs font-semibold text-[#4C1D95] whitespace-nowrap">
+                        Upload Logo
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          className="sr-only"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            if (f) setCoLogoUrl(await compressImageFile(f, 600, 600));
+                          }}
+                        />
+                      </label>
+                    </div>
                   </div>
-                  <textarea
-                    required
-                    rows={2}
-                    value={evDesc}
-                    onChange={(e) => setEvDesc(e.target.value)}
-                    placeholder="Descrição do evento *"
-                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                  />
-                  <button
-                    type="submit"
-                    className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white"
-                  >
-                    Publicar Evento
-                  </button>
+                  <textarea required rows={3} value={coDesc} onChange={(e) => setCoDesc(e.target.value)} placeholder="Descrição institucional do apoio prestado à ORERA *" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <button type="submit" className="rounded-lg bg-[#4C1D95] px-5 py-2 text-xs font-semibold text-white">Publicar Empresa Apoiante</button>
                 </form>
 
-                <div className="rounded-xl border border-stone-200 bg-white p-6 divide-y divide-stone-100">
-                  <p className="pb-3 text-xs text-stone-500">
-                    Criar ou actualizar o estado de um evento notifica automaticamente todas as contas Google registadas na plataforma.
-                  </p>
-                  {publicData.events.map((ev) => (
-                    <div key={ev.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
-                      <div>
-                        <p className="text-sm font-semibold text-stone-900">{ev.title}</p>
-                        <p className="text-xs text-stone-500 tabular-nums">
-                          {ev.eventDate} · {ev.location} · Estado: {ev.status} · Inscritas:{' '}
-                          {ev.registeredCount ?? 0}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <select
-                          aria-label={`Estado do evento ${ev.title}`}
-                          value={ev.status}
-                          onChange={(e) => handleUpdateEventStatus(ev.id, e.target.value)}
-                          className="rounded border border-stone-300 px-2 py-1 text-xs font-medium text-stone-800"
-                        >
-                          <option value="Publicado">Publicado</option>
-                          <option value="Concluído">Concluído</option>
-                          <option value="Cancelado">Cancelado</option>
-                        </select>
-                        <button
-                          type="button"
-                          onClick={() => handleViewRegistrations(ev.id)}
-                          className="rounded border border-stone-300 px-3 py-1 text-xs font-semibold text-stone-700"
-                        >
-                          Ver Inscritas
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                  {eventRegs && (
-                    <div className="pt-4 mt-2">
-                      <p className="text-xs font-semibold text-[#4C1D95]">
-                        Inscritas no Evento #{eventRegs.eventId} ({eventRegs.rows.length})
-                      </p>
-                      <ul className="mt-2 space-y-1 text-xs text-stone-700">
-                        {eventRegs.rows.map((r) => (
-                          <li key={r.id}>
-                            · {r.participantName} ({r.participantEmail})
-                          </li>
-                        ))}
-                      </ul>
+                <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-3">
+                  <h3 className="text-base font-semibold text-stone-950">Empresas Registadas ({companiesList.length})</h3>
+                  {companiesList.length === 0 ? (
+                    <p className="text-sm text-stone-500">Nenhuma empresa registada até ao momento.</p>
+                  ) : (
+                    <div className="divide-y divide-stone-100">
+                      {companiesList.map((co) => (
+                        <div key={co.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <p className="text-sm font-bold text-stone-900">{co.name} · <span className="text-xs font-semibold text-[#5B21B6]">{co.supportType}</span></p>
+                            <p className="text-xs text-stone-600">{co.description}</p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button type="button" onClick={() => handleToggleCompanyActive(co)} className="rounded border border-stone-300 px-2.5 py-1 text-xs font-semibold">
+                              {co.isActive ? 'Ocultar' : 'Publicar'}
+                            </button>
+                            <button type="button" onClick={() => handleDeleteCompany(co.id)} className="rounded border border-red-200 px-2.5 py-1 text-xs font-semibold text-red-700">
+                              Remover
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>
               </div>
             )}
 
-            {/* COMUNICAÇÕES E AUDITORIA */}
-            {tab === 'communications' && comms && (
+            {tab === 'entities' && (
+              <div className="space-y-6">
+                <form onSubmit={handleCreateEntity} className="rounded-xl border border-stone-200 bg-white p-6 space-y-3">
+                  <h2 className="text-lg font-semibold text-stone-950">Adicionar Entidade Responsável</h2>
+                  <p className="text-xs text-stone-500">Registe apenas titulares e cargos reais aprovados pela ORERA.</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input type="text" required value={entName} onChange={(e) => setEntName(e.target.value)} placeholder="Nome completo *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <input type="text" required value={entRole} onChange={(e) => setEntRole(e.target.value)} placeholder="Cargo / Função oficial *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <input type="text" required value={entArea} onChange={(e) => setEntArea(e.target.value)} placeholder="Área de responsabilidade *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <input type="number" value={entOrder} onChange={(e) => setEntOrder(e.target.value)} placeholder="Ordem" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <label className="cursor-pointer flex items-center justify-center rounded-lg border border-purple-200 bg-purple-50 px-3 py-2 text-xs font-semibold text-[#4C1D95]">
+                      {entPhotoUrl ? 'Foto carregada' : 'Upload Fotografia'}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="sr-only"
+                        onChange={async (e) => {
+                          const f = e.target.files?.[0];
+                          if (f) setEntPhotoUrl(await compressImageFile(f, 600, 600));
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <textarea required rows={3} value={entBio} onChange={(e) => setEntBio(e.target.value)} placeholder="Biografia institucional completa *" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <button type="submit" className="rounded-lg bg-[#4C1D95] px-5 py-2 text-xs font-semibold text-white">Guardar Entidade Responsável</button>
+                </form>
+
+                <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-3">
+                  <h3 className="text-base font-semibold text-stone-950">Entidades Registadas ({entitiesList.length})</h3>
+                  {entitiesList.length === 0 ? (
+                    <p className="text-sm text-stone-500">Nenhuma entidade registada até ao momento.</p>
+                  ) : (
+                    <div className="divide-y divide-stone-100">
+                      {entitiesList.map((ent) => (
+                        <div key={ent.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <p className="text-sm font-bold text-stone-900">#{ent.displayOrder} {ent.fullName} · <span className="text-xs font-semibold text-[#5B21B6]">{ent.roleTitle}</span></p>
+                            <p className="text-xs text-stone-600">{ent.responsibilityArea}</p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button type="button" onClick={() => handleToggleEntityActive(ent)} className="rounded border border-stone-300 px-2.5 py-1 text-xs font-semibold">
+                              {ent.isActive ? 'Ocultar' : 'Publicar'}
+                            </button>
+                            <button type="button" onClick={() => handleDeleteEntity(ent.id)} className="rounded border border-red-200 px-2.5 py-1 text-xs font-semibold text-red-700">
+                              Remover
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tab === 'activities' && (
+              <div className="space-y-6">
+                <form onSubmit={handleCreateActivity} className="rounded-xl border border-stone-200 bg-white p-6 space-y-3">
+                  <h2 className="text-lg font-semibold text-stone-950">Registar Actividade Associativa</h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <input type="text" required value={actTitle} onChange={(e) => setActTitle(e.target.value)} placeholder="Título *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <input type="date" value={actDate} onChange={(e) => setActDate(e.target.value)} className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <input type="text" value={actLoc} onChange={(e) => setActLoc(e.target.value)} placeholder="Local" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  </div>
+                  <input type="number" value={actPart} onChange={(e) => setActPart(e.target.value)} placeholder="Participantes" className="w-40 rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <textarea required rows={2} value={actDesc} onChange={(e) => setActDesc(e.target.value)} placeholder="Descrição da actividade *" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <button type="submit" className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white">Registar Actividade</button>
+                </form>
+
+                <div className="rounded-xl border border-stone-200 bg-white p-6 divide-y divide-stone-100">
+                  {publicData.activities.map((a) => (
+                    <div key={a.id} className="py-3 flex items-center justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-semibold text-stone-900">{a.title}</p>
+                        <p className="text-xs text-stone-500">{a.activityDate} · {a.location} · {a.participantsCount} participantes</p>
+                      </div>
+                      <button type="button" onClick={() => handleDeleteActivity(a.id)} className="text-xs text-red-700 hover:underline">
+                        Remover
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {tab === 'sos' && (
+              <div className="space-y-4">
+                <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-900">
+                  <strong>Área Confidencial SOS:</strong> Acesso exclusivo para triagem e protecção urgente de vítimas.
+                </div>
+                {sosList.map((sr) => (
+                  <div key={sr.id} className="rounded-xl border border-stone-200 bg-white p-5 space-y-2">
+                    <div className="flex flex-wrap justify-between gap-2">
+                      <span className="font-mono text-sm font-bold text-red-700">{sr.referenceCode} · {sr.violenceType} ({sr.urgency})</span>
+                      <span className="text-xs font-semibold text-[#4C1D95]">{sr.status}</span>
+                    </div>
+                    <p className="text-sm font-semibold text-stone-900">Telemóvel: {sr.phone} {sr.location ? `· ${sr.location}` : ''}</p>
+                    <p className="rounded-lg bg-stone-50 p-3 text-xs text-stone-700">{sr.description}</p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingSos(sr);
+                        setSosStatus(sr.status);
+                        setSosAssigned(sr.assignedTo ?? session.user.displayName);
+                        setSosNotes(sr.confidentialNotes ?? '');
+                      }}
+                      className="rounded-lg bg-[#4C1D95] px-3 py-1.5 text-xs font-semibold text-white"
+                    >
+                      Atualizar Atendimento
+                    </button>
+                  </div>
+                ))}
+
+                {editingSos && (
+                  <form onSubmit={handleSaveSos} className="rounded-xl border border-purple-200 bg-white p-5 space-y-3">
+                    <h3 className="text-sm font-bold text-stone-950">Atualizar Caso {editingSos.referenceCode}</h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <select value={sosStatus} onChange={(e) => setSosStatus(e.target.value)} className="rounded-lg border border-stone-300 px-3 py-2 text-sm">
+                        {['Novo', 'Em Contacto', 'Em Acompanhamento', 'Encaminhado', 'Resolvido'].map((s) => (
+                          <option key={s} value={s}>{s}</option>
+                        ))}
+                      </select>
+                      <input type="text" value={sosAssigned} onChange={(e) => setSosAssigned(e.target.value)} placeholder="Responsável" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    </div>
+                    <textarea rows={3} value={sosNotes} onChange={(e) => setSosNotes(e.target.value)} placeholder="Notas confidenciais..." className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <div className="flex gap-2">
+                      <button type="submit" className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white">Guardar</button>
+                      <button type="button" onClick={() => setEditingSos(null)} className="rounded-lg border border-stone-300 px-4 py-2 text-xs font-semibold text-stone-700">Cancelar</button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            )}
+
+            {tab === 'support_page' && (
+              <form onSubmit={handleSaveSupportConfig} className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+                <h2 className="text-lg font-semibold text-stone-950">Conteúdo da Secção &ldquo;Apoiar a ORERA&rdquo;</h2>
+                <p className="text-xs text-stone-500">Nenhuma conta bancária ou dado financeiro fictício é exibido; use apenas os canais oficiais confirmados pela administração.</p>
+                <input type="text" value={supportForm.title} onChange={(e) => setSupportForm({ ...supportForm, title: e.target.value })} placeholder="Título principal" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                <textarea rows={2} value={supportForm.subtitle} onChange={(e) => setSupportForm({ ...supportForm, subtitle: e.target.value })} placeholder="Introdução" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <textarea rows={3} value={supportForm.institutionalText} onChange={(e) => setSupportForm({ ...supportForm, institutionalText: e.target.value })} placeholder="Apoio Institucional" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <textarea rows={3} value={supportForm.materialText} onChange={(e) => setSupportForm({ ...supportForm, materialText: e.target.value })} placeholder="Apoio Material" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <textarea rows={3} value={supportForm.technicalText} onChange={(e) => setSupportForm({ ...supportForm, technicalText: e.target.value })} placeholder="Apoio Técnico" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <textarea rows={3} value={supportForm.volunteerText} onChange={(e) => setSupportForm({ ...supportForm, volunteerText: e.target.value })} placeholder="Voluntariado" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                </div>
+                <label className="flex items-center gap-2 text-xs text-stone-700">
+                  <input type="checkbox" checked={supportForm.volunteerEnabled} onChange={(e) => setSupportForm({ ...supportForm, volunteerEnabled: e.target.checked })} />
+                  Mostrar cartão e opção de candidatura para voluntariado
+                </label>
+                <textarea rows={2} value={supportForm.contactNote} onChange={(e) => setSupportForm({ ...supportForm, contactNote: e.target.value })} placeholder="Nota sobre contactos oficiais" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                <button type="submit" className="rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white">Guardar Secção Apoiar a ORERA</button>
+              </form>
+            )}
+
+            {/* ============================================================== */}
+            {/* 7. CONFIGURAÇÕES                                               */}
+            {/* ============================================================== */}
+            {tab === 'users' && (
+              <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+                <h2 className="text-lg font-semibold text-stone-950">Utilizadores Registados ({usersList.length})</h2>
+                <div className="divide-y divide-stone-100 text-xs">
+                  {usersList.map((u) => (
+                    <div key={u.id} className="py-2.5 flex items-center justify-between gap-3">
+                      <div>
+                        <p className="font-semibold text-stone-900">{u.displayName}</p>
+                        <p className="text-stone-500">{u.email}</p>
+                      </div>
+                      <span className="rounded-full bg-purple-50 px-2.5 py-0.5 font-mono font-bold text-[#4C1D95]">{u.role}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {tab === 'rbac' && (
+              <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+                <h2 className="text-lg font-semibold text-stone-950">Permissões e Hierarquia (RBAC)</h2>
+                <p className="text-xs text-stone-500">
+                  A função <strong>superadministrador</strong> é verificada exclusivamente via e-mail Google confirmado (<code>oficiorachide2003@gmail.com</code>) e nunca pode ser atribuída por formulário.
+                </p>
+                <div className="divide-y divide-stone-100">
+                  {usersList.map((u) => (
+                    <div key={u.id} className="py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <div>
+                        <p className="text-sm font-semibold text-stone-900">{u.displayName}</p>
+                        <p className="text-xs text-stone-500">{u.email}</p>
+                      </div>
+                      {u.role === 'superadministrador' ? (
+                        <span className="rounded-full bg-[#4C1D95] px-3 py-1 text-xs font-bold text-white">
+                          superadministrador (Verificado)
+                        </span>
+                      ) : (
+                        <select
+                          value={u.role}
+                          onChange={(e) => handleRoleChange(u.id, e.target.value)}
+                          className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-800"
+                        >
+                          {ASSIGNABLE_RBAC_ROLES.map((r) => (
+                            <option key={r} value={r}>{r}</option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {tab === 'notifications_comms' && comms && (
               <div className="space-y-6">
                 <div className="rounded-xl border border-stone-200 bg-white p-6">
-                  <h2 className="text-lg font-semibold text-stone-950">
-                    Mensagens de Contacto Público ({comms.contacts.length})
-                  </h2>
+                  <h2 className="text-lg font-semibold text-stone-950">Mensagens de Contacto Público ({comms.contacts.length})</h2>
                   <div className="mt-3 divide-y divide-stone-100 text-xs">
                     {comms.contacts.map((c) => (
                       <div key={c.id} className="py-3">
-                        <p className="font-semibold text-stone-900">
-                          {c.subject} — {c.name} ({c.email})
-                        </p>
+                        <p className="font-semibold text-stone-900">{c.subject} — {c.name} ({c.email})</p>
                         <p className="mt-1 text-stone-600">{c.message}</p>
                       </div>
                     ))}
                   </div>
                 </div>
-
                 <div className="rounded-xl border border-stone-200 bg-white p-6">
-                  <h2 className="text-lg font-semibold text-stone-950">
-                    Registos de Auditoria (Audit Logs)
-                  </h2>
+                  <h3 className="text-base font-semibold text-stone-950">Sugestões de Membros ({comms.suggestions.length})</h3>
                   <div className="mt-3 divide-y divide-stone-100 text-xs">
-                    {comms.auditLogs.map((log) => (
-                      <div key={log.id} className="py-2 flex items-center justify-between gap-3">
-                        <div>
-                          <span className="font-mono font-semibold text-[#4C1D95]">
-                            {log.action}
-                          </span>{' '}
-                          · {log.actorEmail} ({log.actorRole})
-                          {log.details ? ` — ${log.details}` : ''}
-                        </div>
-                        <span className="text-stone-400 tabular-nums whitespace-nowrap">
-                          {new Date(log.createdAt).toLocaleString('pt-PT')}
-                        </span>
+                    {comms.suggestions.map((s) => (
+                      <div key={s.id} className="py-3">
+                        <p className="font-semibold text-stone-900">[{s.category}] {s.title}</p>
+                        <p className="mt-1 text-stone-600">{s.description}</p>
                       </div>
                     ))}
                   </div>
@@ -1811,246 +2599,78 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
               </div>
             )}
 
-            {/* RELATÓRIOS */}
-            {tab === 'reports' && (
-              <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-6">
-                <div className="flex flex-wrap items-center justify-between gap-4">
-                  <div>
-                    <h2 className="text-lg font-semibold text-stone-950">
-                      Relatórios e Exportação
-                    </h2>
-                    <p className="text-xs text-stone-500">
-                      Exporte dados em formato Excel (CSV) ou imprima em PDF respeitando permissões.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-stone-900 px-4 py-2 text-xs font-semibold text-white no-print"
-                  >
-                    <Printer className="h-3.5 w-3.5" />
-                    Imprimir / Guardar PDF
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  {[
-                    { id: 'members', label: 'Relatório de Membros e Adesões' },
-                    { id: 'projects', label: 'Relatório de Projectos e Execução' },
-                    { id: 'events', label: 'Relatório de Eventos' },
-                    { id: 'partners', label: 'Relatório de Parcerias' },
-                  ].map((rep) => (
-                    <div
-                      key={rep.id}
-                      className="flex items-center justify-between rounded-xl border border-stone-200 bg-[#FBF9F5] p-4"
-                    >
-                      <span className="text-sm font-medium text-stone-900">{rep.label}</span>
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadCsv(rep.id)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-800 hover:bg-stone-50"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        Excel / CSV
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* GESTÃO ADMINISTRATIVA (RBAC) */}
-            {tab === 'rbac' && (
+            {tab === 'emails' && (
               <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
-                <h2 className="text-lg font-semibold text-stone-950">
-                  Controlo de Acessos e Funções (RBAC)
-                </h2>
-                <p className="text-xs text-stone-500">
-                  Atribua funções específicas respeitando a hierarquia institucional.
-                </p>
-                <div className="divide-y divide-stone-100">
-                  {usersList.map((u) => (
-                    <div
-                      key={u.id}
-                      className="py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
-                    >
-                      <div>
-                        <p className="text-sm font-semibold text-stone-900">{u.displayName}</p>
-                        <p className="text-xs text-stone-500">{u.email}</p>
-                      </div>
-                      <select
-                        value={u.role}
-                        onChange={(e) => handleRoleChange(u.id, e.target.value)}
-                        className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-stone-800"
-                      >
-                        {ALL_RBAC_ROLES.map((r) => (
-                          <option key={r} value={r}>
-                            {r}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ))}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-semibold text-stone-950">E-mails Automáticos de Boas-Vindas (ORERA AI)</h2>
+                    <p className="text-xs text-stone-500">Registo de disparos institucionais com opção de reenvio administrativo.</p>
+                  </div>
                 </div>
+                {emailLogs.length === 0 ? (
+                  <p className="py-8 text-center text-sm text-stone-500">Sem registos de e-mails enviados até ao momento.</p>
+                ) : (
+                  <div className="divide-y divide-stone-100 text-xs">
+                    {emailLogs.map((log) => (
+                      <div key={log.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <p className="font-semibold text-stone-900">{log.recipientEmail} · <span className="text-[#5B21B6]">{log.subject}</span></p>
+                          <p className="text-stone-500">
+                            Estado: <strong>{log.status}</strong> · {log.provider} · {new Date(log.createdAt).toLocaleString('pt-PT')}
+                          </p>
+                          {log.errorMessage && <p className="text-red-700 mt-0.5">{log.errorMessage}</p>}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleResendEmail(log.id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-purple-200 bg-purple-50 px-3 py-1.5 font-semibold text-[#4C1D95] hover:bg-purple-100"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          Reenviar
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
-            {/* CONFIGURAÇÕES INSTITUCIONAIS */}
+            {tab === 'security' && (
+              <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+                <h2 className="text-lg font-semibold text-stone-950">Políticas Activas de Segurança</h2>
+                <ul className="space-y-2.5 text-sm text-stone-700">
+                  <li className="rounded-xl border border-purple-100 bg-[#FAF7FF] p-3.5">
+                    <strong>Superadministrador Verificado:</strong> Apenas a conta Google com e-mail verificado <code>oficiorachide2003@gmail.com</code> tem acesso total de superadministrador.
+                  </li>
+                  <li className="rounded-xl border border-purple-100 bg-[#FAF7FF] p-3.5">
+                    <strong>Privacidade na Comunidade:</strong> Salas e mensagens de grupo são estritamente privadas para membros autenticados e aprovados; nunca são indexadas publicamente nem partilhadas via Open Graph.
+                  </li>
+                  <li className="rounded-xl border border-purple-100 bg-[#FAF7FF] p-3.5">
+                    <strong>Moderação com Supervisão Humana:</strong> Todas as acções sancionatórias exigem validação humana explícita, com suporte a recurso pelos membros e registo de auditoria.
+                  </li>
+                </ul>
+              </div>
+            )}
+
             {tab === 'settings' && settingsForm && (
-              <form
-                onSubmit={handleSaveSettings}
-                className="rounded-xl border border-stone-200 bg-white p-6 space-y-4"
-              >
-                <h2 className="text-lg font-semibold text-stone-950">
-                  Configurações Institucionais Editáveis
-                </h2>
+              <form onSubmit={handleSaveSettings} className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
+                <h2 className="text-lg font-semibold text-stone-950">Configurações Institucionais Editáveis</h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-700 mb-1">
-                      Nome da Associação
-                    </label>
-                    <input
-                      type="text"
-                      value={settingsForm.name}
-                      onChange={(e) =>
-                        setSettingsForm({ ...settingsForm, name: e.target.value })
-                      }
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-700 mb-1">
-                      Correio Electrónico Oficial
-                    </label>
-                    <input
-                      type="email"
-                      value={settingsForm.email}
-                      onChange={(e) =>
-                        setSettingsForm({ ...settingsForm, email: e.target.value })
-                      }
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-700 mb-1">
-                      Telefone Institucional
-                    </label>
-                    <input
-                      type="text"
-                      value={settingsForm.phone}
-                      onChange={(e) =>
-                        setSettingsForm({ ...settingsForm, phone: e.target.value })
-                      }
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-700 mb-1">
-                      Endereço
-                    </label>
-                    <input
-                      type="text"
-                      value={settingsForm.address}
-                      onChange={(e) =>
-                        setSettingsForm({ ...settingsForm, address: e.target.value })
-                      }
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                  </div>
+                  <input type="text" value={settingsForm.name} onChange={(e) => setSettingsForm({ ...settingsForm, name: e.target.value })} placeholder="Nome da Associação" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <input type="email" value={settingsForm.email} onChange={(e) => setSettingsForm({ ...settingsForm, email: e.target.value })} placeholder="E-mail oficial" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <input type="text" value={settingsForm.phone} onChange={(e) => setSettingsForm({ ...settingsForm, phone: e.target.value })} placeholder="Telefone" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <input type="text" value={settingsForm.address} onChange={(e) => setSettingsForm({ ...settingsForm, address: e.target.value })} placeholder="Endereço" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-stone-700 mb-1">Lema</label>
-                  <input
-                    type="text"
-                    value={settingsForm.tagline}
-                    onChange={(e) =>
-                      setSettingsForm({ ...settingsForm, tagline: e.target.value })
-                    }
-                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                  />
-                </div>
+                <input type="text" value={settingsForm.tagline} onChange={(e) => setSettingsForm({ ...settingsForm, tagline: e.target.value })} placeholder="Lema" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-700 mb-1">
-                      História
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={settingsForm.history}
-                      onChange={(e) =>
-                        setSettingsForm({ ...settingsForm, history: e.target.value })
-                      }
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-700 mb-1">
-                      Quem Somos
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={settingsForm.whoWeAre}
-                      onChange={(e) =>
-                        setSettingsForm({ ...settingsForm, whoWeAre: e.target.value })
-                      }
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-700 mb-1">
-                      Missão
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={settingsForm.mission}
-                      onChange={(e) =>
-                        setSettingsForm({ ...settingsForm, mission: e.target.value })
-                      }
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-700 mb-1">
-                      Visão
-                    </label>
-                    <textarea
-                      rows={3}
-                      value={settingsForm.vision}
-                      onChange={(e) =>
-                        setSettingsForm({ ...settingsForm, vision: e.target.value })
-                      }
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                    />
-                  </div>
+                  <textarea rows={3} value={settingsForm.history} onChange={(e) => setSettingsForm({ ...settingsForm, history: e.target.value })} placeholder="História" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <textarea rows={3} value={settingsForm.whoWeAre} onChange={(e) => setSettingsForm({ ...settingsForm, whoWeAre: e.target.value })} placeholder="Quem Somos" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <textarea rows={3} value={settingsForm.mission} onChange={(e) => setSettingsForm({ ...settingsForm, mission: e.target.value })} placeholder="Missão" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <textarea rows={3} value={settingsForm.vision} onChange={(e) => setSettingsForm({ ...settingsForm, vision: e.target.value })} placeholder="Visão" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-stone-700 mb-1">Valores</label>
-                  <input
-                    type="text"
-                    value={settingsForm.valuesText}
-                    onChange={(e) =>
-                      setSettingsForm({ ...settingsForm, valuesText: e.target.value })
-                    }
-                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-stone-700 mb-1">
-                    Rodapé Institucional
-                  </label>
-                  <input
-                    type="text"
-                    value={settingsForm.footerNote}
-                    onChange={(e) =>
-                      setSettingsForm({ ...settingsForm, footerNote: e.target.value })
-                    }
-                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-[#4C1D95] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#3B0764]"
-                >
+                <input type="text" value={settingsForm.valuesText} onChange={(e) => setSettingsForm({ ...settingsForm, valuesText: e.target.value })} placeholder="Valores" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                <input type="text" value={settingsForm.footerNote} onChange={(e) => setSettingsForm({ ...settingsForm, footerNote: e.target.value })} placeholder="Rodapé" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                <button type="submit" className="rounded-lg bg-[#4C1D95] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#3B0764]">
                   Guardar Configurações Institucionais
                 </button>
               </form>

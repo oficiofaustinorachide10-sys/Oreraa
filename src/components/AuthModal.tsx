@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Building2,
   CheckCircle2,
   ExternalLink,
   Lock,
@@ -39,19 +38,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [retryRedirect, setRetryRedirect] = useState(false);
   const [newTabAuthUrl, setNewTabAuthUrl] = useState<string | null>(null);
-  const [tab, setTab] = useState<'member' | 'partner'>('member');
-
   // Member application fields
   const [memberType, setMemberType] = useState<'membro' | 'voluntario'>('membro');
   const [motivation, setMotivation] = useState('');
   const [skills, setSkills] = useState('');
-
-  // Partner application fields
-  const [orgName, setOrgName] = useState('');
-  const [sector, setSector] = useState('Educação e Juventude');
-  const [partnerDesc, setPartnerDesc] = useState('');
-  const [website, setWebsite] = useState('');
-  const [contactPhone, setContactPhone] = useState('');
 
   useEffect(() => {
     if (isOpen && !session) {
@@ -165,33 +155,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
-  const handlePartnerApply = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    setSuccessMsg(null);
-    try {
-      const res = await authFetch('/api/partners/apply', {
-        method: 'POST',
-        body: JSON.stringify({
-          organizationName: orgName,
-          sector,
-          description: partnerDesc,
-          website,
-          contactPhone,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Erro ao submeter pedido de parceria.');
-      } else {
-        setSuccessMsg(data.message);
-        await onSessionRefresh();
-      }
-    } catch {
-      setErrorMsg('Erro de ligação ao servidor.');
-    }
-  };
-
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/60 p-4 overflow-y-auto"
@@ -203,10 +166,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         <div className="flex items-center justify-between border-b border-stone-200 px-6 py-4">
           <div>
             <h2 id="auth-modal-title" className="text-lg font-bold text-stone-900">
-              {session ? 'Adesão e Parcerias ORERA' : 'Entrar na Plataforma ORERA'}
+              {session ? 'Candidatura a Membro ORERA' : 'Entrar na Plataforma ORERA'}
             </h2>
             <p className="text-xs text-stone-500">
-              Acesso seguro à Área de Membros, Parceiros e Administração
+              Acesso seguro com Google à Área de Membros e Comunidade ORERA
             </p>
           </div>
           <button
@@ -283,8 +246,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <Lock className="h-3.5 w-3.5 text-[#4C1D95]" aria-hidden="true" />
                   Controlo de Permissões e Segurança
                 </div>
-                Novos registos iniciam como visitante com alertas de eventos activos e ficam
-                pendentes de aprovação administrativa para membros ou parceiros.
+                Novos registos iniciam como visitante com alertas activos e podem submeter
+                candidatura para adesão como membro ou voluntária sujeita a aprovação administrativa.
               </div>
             </div>
           ) : (
@@ -298,151 +261,57 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </div>
               </div>
 
-              <div className="flex gap-2 rounded-lg bg-stone-100 p-1">
-                <button
-                  type="button"
-                  onClick={() => setTab('member')}
-                  className={`flex flex-1 items-center justify-center gap-1.5 rounded-md py-2 text-xs font-semibold transition-colors ${
-                    tab === 'member'
-                      ? 'bg-white text-stone-900 shadow-sm'
-                      : 'text-stone-600 hover:text-stone-900'
-                  }`}
-                >
-                  <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                  Candidatura a Membro
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTab('partner')}
-                  className={`flex flex-1 items-center justify-center gap-1.5 rounded-md py-2 text-xs font-semibold transition-colors ${
-                    tab === 'partner'
-                      ? 'bg-white text-stone-900 shadow-sm'
-                      : 'text-stone-600 hover:text-stone-900'
-                  }`}
-                >
-                  <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Registar Parceiro
-                </button>
+              <div className="flex items-center gap-2 rounded-lg bg-purple-50 px-3.5 py-2.5 text-xs font-semibold text-[#4C1D95]">
+                <UserPlus className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Formulário de Candidatura a Membro / Voluntária</span>
               </div>
 
-              {tab === 'member' ? (
-                <form onSubmit={handleMemberApply} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-800 mb-1.5">
-                      Modalidade de Adesão
-                    </label>
-                    <select
-                      value={memberType}
-                      onChange={(e) => setMemberType(e.target.value as 'membro' | 'voluntario')}
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900"
-                    >
-                      <option value="membro">Membro da Associação</option>
-                      <option value="voluntario">Voluntária Comunitária</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-800 mb-1.5">
-                      Motivação para aderir à ORERA *
-                    </label>
-                    <textarea
-                      required
-                      rows={3}
-                      value={motivation}
-                      onChange={(e) => setMotivation(e.target.value)}
-                      placeholder="Conte como gostaria de contribuir para a rede..."
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-800 mb-1.5">
-                      Áreas de Interesse / Competências
-                    </label>
-                    <input
-                      type="text"
-                      value={skills}
-                      onChange={(e) => setSkills(e.target.value)}
-                      placeholder="Ex: Mentoria escolar, apoio social, comunicação..."
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    className="w-full rounded-lg bg-[#4C1D95] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#3B0764]"
+              <form onSubmit={handleMemberApply} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-semibold text-stone-800 mb-1.5">
+                    Modalidade de Adesão
+                  </label>
+                  <select
+                    value={memberType}
+                    onChange={(e) => setMemberType(e.target.value as 'membro' | 'voluntario')}
+                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900"
                   >
-                    Submeter Pedido de Adesão
-                  </button>
-                </form>
-              ) : (
-                <form onSubmit={handlePartnerApply} className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-800 mb-1.5">
-                      Nome da Organização / Instituição *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={orgName}
-                      onChange={(e) => setOrgName(e.target.value)}
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900"
-                    />
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-stone-800 mb-1.5">
-                        Sector de Actuação *
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={sector}
-                        onChange={(e) => setSector(e.target.value)}
-                        className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-stone-800 mb-1.5">
-                        Telefone de Contacto
-                      </label>
-                      <input
-                        type="tel"
-                        value={contactPhone}
-                        onChange={(e) => setContactPhone(e.target.value)}
-                        className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-800 mb-1.5">
-                      Website (Opcional)
-                    </label>
-                    <input
-                      type="url"
-                      value={website}
-                      onChange={(e) => setWebsite(e.target.value)}
-                      placeholder="https://..."
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-800 mb-1.5">
-                      Proposta de Colaboração *
-                    </label>
-                    <textarea
-                      required
-                      rows={3}
-                      value={partnerDesc}
-                      onChange={(e) => setPartnerDesc(e.target.value)}
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    className="w-full rounded-lg bg-[#4C1D95] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#3B0764]"
-                  >
-                    Enviar Candidatura de Parceiro
-                  </button>
-                </form>
-              )}
+                    <option value="membro">Membro da Associação</option>
+                    <option value="voluntario">Voluntária Comunitária</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-stone-800 mb-1.5">
+                    Motivação para aderir à ORERA *
+                  </label>
+                  <textarea
+                    required
+                    rows={3}
+                    value={motivation}
+                    onChange={(e) => setMotivation(e.target.value)}
+                    placeholder="Conte como gostaria de contribuir para a rede..."
+                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-stone-800 mb-1.5">
+                    Áreas de Interesse / Competências
+                  </label>
+                  <input
+                    type="text"
+                    value={skills}
+                    onChange={(e) => setSkills(e.target.value)}
+                    placeholder="Ex: Mentoria escolar, apoio social, comunicação..."
+                    className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm text-stone-900"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="w-full rounded-lg bg-[#4C1D95] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#3B0764]"
+                >
+                  Submeter Pedido de Adesão
+                </button>
+              </form>
             </div>
           )}
         </div>

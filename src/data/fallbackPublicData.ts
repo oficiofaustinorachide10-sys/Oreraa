@@ -11,7 +11,7 @@ export const FALLBACK_PUBLIC_DATA: PublicBootstrapData = {
     history:
       'A Associação Rede de Raparigas em Acção (ORERA) nasceu da mobilização solidária de raparigas, jovens lideranças e ativistas comunitárias comprometidas com a proteção contra a violência, o acesso à educação e a participação cívica. (Texto institucional editável pela administração)',
     whoWeAre:
-      'Somos uma associação dedicada ao empoderamento, acolhimento e defesa dos direitos das raparigas e mulheres jovens, atuando em rede com escolas, comunidades, voluntárias e organizações parceiras.',
+      'Somos uma associação dedicada ao empoderamento, acolhimento e defesa dos direitos das raparigas e mulheres jovens, atuando em rede com escolas, comunidades, voluntárias e organizações apoiantes.',
     mission:
       'Promover a proteção integral, o apoio rápido às vítimas de violência, a educação e a liderança comunitária das raparigas para que vivam com segurança, autonomia e dignidade.',
     vision:
@@ -19,29 +19,10 @@ export const FALLBACK_PUBLIC_DATA: PublicBootstrapData = {
     valuesText:
       'Confidencialidade e Acolhimento · Dignidade Humana · Sororidade e Inclusão · Transparência Institucional · Liderança Juvenil · Tolerância Zero à Violência',
     objectives:
-      '1. Prestar resposta rápida, escuta segura e encaminhamento em situações de violência baseada no género.\n2. Fortalecer a permanência escolar, o apoio psicossocial e a autonomia das raparigas.\n3. Mobilizar coordenadoras comunitárias, voluntárias e parceiros locais na prevenção e proteção.',
+      '1. Prestar resposta rápida, escuta segura e encaminhamento em situações de violência baseada no género.\n2. Fortalecer a permanência escolar, o apoio psicossocial e a autonomia das raparigas.\n3. Mobilizar coordenadoras comunitárias, voluntárias e apoiantes locais na prevenção e proteção.',
     orgStructure:
       'Assembleia Geral · Direção Executiva · Conselho Fiscal · Coordenação de Proteção e Apoio · Coordenação de Projetos e Mobilização · Rede de Voluntárias e Núcleos Comunitários. (Estrutura editável pela administração)',
-    leadershipJson: [
-      {
-        name: 'Coordenação Executiva (A confirmar pela administração)',
-        role: 'Direção Executiva',
-        bio: 'Responsável pela representação institucional e alinhamento estratégico da ORERA.',
-        isDemo: true,
-      },
-      {
-        name: 'Coordenação de Proteção Social (A confirmar pela administração)',
-        role: 'Equipa de Acolhimento e Resposta SOS',
-        bio: 'Coordena o atendimento confidencial às denúncias e encaminhamento jurídico e psicossocial.',
-        isDemo: true,
-      },
-      {
-        name: 'Coordenação de Projetos e Mobilização (A confirmar pela administração)',
-        role: 'Programas e Acção Comunitária',
-        bio: 'Gere as iniciativas comunitárias, acções de prevenção e parcerias institucionais.',
-        isDemo: true,
-      },
-    ],
+    leadershipJson: [],
     email: 'associacaoorera.org@gmail.com',
     phone: 'A confirmar pela administração',
     emergencyPhone: 'Linha de Apoio Rápido (em configuração pela administração)',
@@ -51,8 +32,42 @@ export const FALLBACK_PUBLIC_DATA: PublicBootstrapData = {
       instagram: '',
       linkedin: '',
     },
+    supportConfigJson: {
+      title: 'Apoiar a ORERA',
+      subtitle:
+        'O apoio à missão da ORERA fortalece a proteção, a escuta segura e a formação de raparigas e jovens mulheres.',
+      institutionalText:
+        'Empresas, instituições e colectivos interessados em apoiar iniciativas educativas, comunitárias e de proteção podem contactar directamente a nossa equipa institucional.',
+      materialText:
+        'Recebemos materiais escolares, equipamentos educativos, kits de dignidade e recursos logísticos através dos canais oficiais da associação.',
+      technicalText:
+        'Profissionais e entidades podem contribuir com mentoria, capacitação jurídica, apoio psicossocial e formações técnicas.',
+      volunteerEnabled: true,
+      volunteerText:
+        'Pessoas singulares podem juntar-se à rede comunitária solicitando adesão como voluntárias ou membras na plataforma.',
+      contactNote:
+        'Para formalizar qualquer modalidade de apoio, utilize exclusivamente o contacto institucional oficial indicado abaixo.',
+    },
     footerNote:
       'Associação Rede de Raparigas em Acção (ORERA). Canal confidencial de apoio ativo 24h via pedido de socorro na plataforma.',
+  },
+  supportingCompanies: [],
+  responsibleEntities: [],
+  supportConfig: {
+    title: 'Apoiar a ORERA',
+    subtitle:
+      'O apoio à missão da ORERA fortalece a proteção, a escuta segura e a formação de raparigas e jovens mulheres.',
+    institutionalText:
+      'Empresas, instituições e colectivos interessados em apoiar iniciativas educativas, comunitárias e de proteção podem contactar directamente a nossa equipa institucional.',
+    materialText:
+      'Recebemos materiais escolares, equipamentos educativos, kits de dignidade e recursos logísticos através dos canais oficiais da associação.',
+    technicalText:
+      'Profissionais e entidades podem contribuir com mentoria, capacitação jurídica, apoio psicossocial e formações técnicas.',
+    volunteerEnabled: true,
+    volunteerText:
+      'Pessoas singulares podem juntar-se à rede comunitária solicitando adesão como voluntárias ou membras na plataforma.',
+    contactNote:
+      'Para formalizar qualquer modalidade de apoio, utilize exclusivamente o contacto institucional oficial indicado abaixo.',
   },
   projects: [
     {
@@ -214,30 +229,7 @@ export const FALLBACK_PUBLIC_DATA: PublicBootstrapData = {
       isDemo: true,
     },
   ],
-  partners: [
-    {
-      id: 1,
-      organizationName: 'Rede Comunitária de Apoio Jurídico (Demonstração)',
-      sector: 'Direitos Humanos e Proteção Legal',
-      description:
-        'Registo de demonstração: organização colaboradora para demonstração do diretório de parceiros aprovados e projetos conjuntos.',
-      logoUrl: null,
-      website: 'https://orera.exemplo.org',
-      status: 'aprovado',
-      isDemo: true,
-    },
-    {
-      id: 2,
-      organizationName: 'Centro Educativo Horizonte (Demonstração)',
-      sector: 'Educação e Apoio Juvenil',
-      description:
-        'Registo de demonstração: parceiro de espaços seguros para mentoria escolar e liderança comunitária.',
-      logoUrl: null,
-      website: 'https://horizonte.exemplo.org',
-      status: 'aprovado',
-      isDemo: true,
-    },
-  ],
+  partners: [],
   gallery: [
     {
       id: 1,

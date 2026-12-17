@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Award,
   BookOpen,
   Building2,
   Calendar,
@@ -9,7 +10,6 @@ import {
   FileText,
   Gem,
   Globe,
-  Handshake,
   Heart,
   HeartHandshake,
   Mail,
@@ -17,8 +17,8 @@ import {
   Phone,
   Scale,
   Search,
-  Share2,
   ShieldAlert,
+  Sparkles,
   Target,
   User,
   Users,
@@ -32,6 +32,7 @@ import {
   PublicationFeedbackPanel,
 } from './PublicationFeedback';
 import { SafeImage } from './SafeImage';
+import { ShareMenu } from './ShareMenu';
 import { resolveAssetUrl } from '../lib/assets';
 import { incrementLocalFallbackView, incrementSupabaseView } from '../lib/supabaseData';
 import type { PublicPage } from './Header';
@@ -42,6 +43,7 @@ import type {
   PublicationEntityType,
   PublicationSummary,
   PublicBootstrapData,
+  ResponsibleEntity,
   SessionData,
 } from '../types/orera';
 
@@ -138,7 +140,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
   const [newsSearch, setNewsSearch] = useState('');
   const [newsCategory, setNewsCategory] = useState('Todas');
   const [selectedArticle, setSelectedArticle] = useState<NewsItem | null>(null);
-  const [copiedArticleId, setCopiedArticleId] = useState<number | null>(null);
+  const [selectedEntity, setSelectedEntity] = useState<ResponsibleEntity | null>(null);
 
   // Event registration & discussion modal
   const [registeringEvent, setRegisteringEvent] = useState<EventItem | null>(null);
@@ -380,7 +382,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     setRegLoading(true);
     setRegStatus(null);
     try {
-      const res = await fetch(`/api/events/${registeringEvent.id}/register`, {
+      const res = await fetch(`./api/events/${registeringEvent.id}/register`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -408,7 +410,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     setContactLoading(true);
     setContactFeedback(null);
     try {
-      const res = await fetch('/api/contact', {
+      const res = await fetch('./api/contact', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -434,25 +436,6 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
       setContactFeedback({ ok: false, text: 'Falha de ligação ao servidor.' });
     } finally {
       setContactLoading(false);
-    }
-  };
-
-  const handleShareArticle = async (article: NewsItem) => {
-    const shareUrl = `${window.location.origin}${window.location.pathname}#noticia-${article.slug}`;
-    try {
-      if (navigator.share) {
-        await navigator.share({
-          title: article.title,
-          text: article.excerpt,
-          url: shareUrl,
-        });
-      } else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(shareUrl);
-        setCopiedArticleId(article.id);
-        setTimeout(() => setCopiedArticleId(null), 2500);
-      }
-    } catch {
-      // User dismissed share sheet
     }
   };
 
@@ -780,9 +763,9 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                         target: 'projects' as PublicPage,
                       },
                       {
-                        label: 'Parcerias e Cooperação',
-                        icon: <Handshake className="h-5 w-5" aria-hidden="true" />,
-                        target: 'partners' as PublicPage,
+                        label: 'Apoiar a ORERA',
+                        icon: <HeartHandshake className="h-5 w-5" aria-hidden="true" />,
+                        target: 'support' as PublicPage,
                       },
                     ].map((area) => (
                       <button
@@ -949,14 +932,23 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                                 handleSummaryChange('project', proj.id, next)
                               }
                             />
-                            <button
-                              type="button"
-                              onClick={() => openProjectModal(proj)}
-                              className="inline-flex items-center gap-1 text-xs font-bold text-[#5B21B6] hover:underline"
-                            >
-                              Detalhes
-                              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
+                            <div className="flex items-center gap-2">
+                              <ShareMenu
+                                entityType="project"
+                                entityId={proj.id}
+                                title={proj.title}
+                                summary={proj.description}
+                                compact
+                              />
+                              <button
+                                type="button"
+                                onClick={() => openProjectModal(proj)}
+                                className="inline-flex items-center gap-1 text-xs font-bold text-[#5B21B6] hover:underline"
+                              >
+                                Detalhes
+                                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
                           </div>
 
                           {commentsOpen && (
@@ -1077,13 +1069,22 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                                     handleSummaryChange('news', item.id, next)
                                   }
                                 />
-                                <button
-                                  type="button"
-                                  onClick={() => openArticleModal(item)}
-                                  className="text-xs font-bold text-[#5B21B6] hover:underline"
-                                >
-                                  Ler artigo completo →
-                                </button>
+                                <div className="flex items-center gap-2">
+                                  <ShareMenu
+                                    entityType="news"
+                                    entityId={item.id}
+                                    title={item.title}
+                                    summary={item.excerpt}
+                                    compact
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => openArticleModal(item)}
+                                    className="text-xs font-bold text-[#5B21B6] hover:underline"
+                                  >
+                                    Ler artigo completo →
+                                  </button>
+                                </div>
                               </div>
                             </div>
                           </div>
@@ -1110,36 +1111,62 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                   </div>
                 </div>
 
-                {/* Partners + Quick Help Banner */}
+                {/* Supporting Companies + Quick Help Banner */}
                 <div className="lg:col-span-5 space-y-6">
                   <div className="rounded-2xl border border-purple-100 bg-white p-6 shadow-xs">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <h2 className="font-serif text-xl font-bold text-[#2E1065]">
-                        Parceiros Aprovados
+                        Empresas que Apoiam a ORERA
                       </h2>
                       <button
                         type="button"
                         onClick={() => {
-                          onNavigate('partners');
+                          onNavigate('companies');
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
-                        className="text-xs font-bold text-[#5B21B6] hover:underline"
+                        className="text-xs font-bold text-[#5B21B6] hover:underline shrink-0"
                       >
-                        Ver todos
+                        Ver todas
                       </button>
                     </div>
                     <div className="mt-4 divide-y divide-purple-100">
-                      {data.partners.length === 0 ? (
-                        <p className="py-4 text-sm text-stone-500">
-                          Nenhum parceiro aprovado publicado de momento.
-                        </p>
+                      {(data.supportingCompanies ?? []).length === 0 ? (
+                        <div className="py-4 space-y-2">
+                          <p className="text-sm text-stone-500">
+                            Espaço reservado a empresas e instituições apoiantes registadas pela administração.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onNavigate('support');
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="inline-flex items-center gap-1.5 text-xs font-bold text-[#5B21B6] hover:underline"
+                          >
+                            <HeartHandshake className="h-3.5 w-3.5" aria-hidden="true" />
+                            Saber como apoiar a ORERA →
+                          </button>
+                        </div>
                       ) : (
-                        data.partners.slice(0, 4).map((partner) => (
-                          <div key={partner.id} className="py-3.5">
-                            <p className="text-sm font-bold text-[#2E1065]">
-                              {partner.organizationName}
-                            </p>
-                            <p className="text-xs text-stone-500">{partner.sector}</p>
+                        (data.supportingCompanies ?? []).slice(0, 4).map((company) => (
+                          <div key={company.id} className="py-3.5 flex items-center gap-3">
+                            {company.logoUrl ? (
+                              <img
+                                src={resolveAssetUrl(company.logoUrl)}
+                                alt={company.name}
+                                className="h-10 w-10 rounded-lg border border-purple-100 object-contain bg-white p-1 shrink-0"
+                              />
+                            ) : (
+                              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-purple-50 text-[#5B21B6] shrink-0">
+                                <Building2 className="h-5 w-5" aria-hidden="true" />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-[#2E1065] truncate">
+                                {company.name}
+                              </p>
+                              <p className="text-xs text-stone-500 truncate">{company.supportType}</p>
+                            </div>
                           </div>
                         ))
                       )}
@@ -1168,12 +1195,12 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          onNavigate('contact');
+                          onNavigate('support');
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
                         className="rounded-full border border-white/50 px-5 py-2.5 text-xs font-bold text-white hover:bg-white/10 transition-colors"
                       >
-                        Falar Connosco
+                        Apoiar a ORERA
                       </button>
                     </div>
                   </div>
@@ -1181,6 +1208,76 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
               </div>
             </div>
           </section>
+
+          {/* Entidades Responsáveis (Home Showcase — zero fictional profiles) */}
+          {(data.responsibleEntities ?? []).length > 0 && (
+            <section className="border-b border-purple-100 bg-white py-14 sm:py-16">
+              <div className="mx-auto max-w-[1380px] px-4 sm:px-6 lg:px-8">
+                <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+                  <div>
+                    <span className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#5B21B6]">
+                      Governação e Responsabilidade
+                    </span>
+                    <h2 className="mt-1 font-serif text-2xl font-bold text-[#2E1065] sm:text-3xl">
+                      Entidades Responsáveis
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onNavigate('about');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="text-xs font-bold text-[#5B21B6] hover:underline"
+                  >
+                    Ver estrutura institucional →
+                  </button>
+                </div>
+
+                <div className="mt-8 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
+                  {(data.responsibleEntities ?? []).map((ent) => (
+                    <button
+                      key={ent.id}
+                      type="button"
+                      onClick={() => setSelectedEntity(ent)}
+                      className="group text-left rounded-2xl border border-purple-100 bg-[#FAF7FF]/40 p-5 hover:border-[#7C3AED] hover:bg-white transition-all shadow-xs"
+                    >
+                      <div className="flex items-center gap-3.5">
+                        <div className="h-14 w-14 overflow-hidden rounded-full border-2 border-purple-200 bg-purple-100 flex items-center justify-center shrink-0">
+                          {ent.photoUrl ? (
+                            <img
+                              src={resolveAssetUrl(ent.photoUrl)}
+                              alt={ent.fullName}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <User className="h-6 w-6 text-[#5B21B6]" aria-hidden="true" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-[#5B21B6] truncate">
+                            {ent.roleTitle}
+                          </p>
+                          <h3 className="font-serif text-base font-bold text-[#2E1065] truncate">
+                            {ent.fullName}
+                          </h3>
+                          {ent.responsibilityArea && (
+                            <p className="text-[11px] text-stone-500 truncate">
+                              {ent.responsibilityArea}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <p className="mt-3 text-xs text-stone-600 line-clamp-2">{ent.biography}</p>
+                      <span className="mt-3 inline-flex items-center gap-1 text-xs font-bold text-[#4C1D95] group-hover:underline">
+                        Ler biografia completa →
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
 
           {/* Quick Contact Section */}
           <section className="bg-white py-14 sm:py-16">
@@ -1341,19 +1438,51 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
           </div>
 
           <div>
-            <h2 className="font-serif text-xl font-bold text-[#2E1065]">Equipa de Liderança</h2>
+            <h2 className="font-serif text-xl font-bold text-[#2E1065]">Entidades Responsáveis</h2>
             <p className="mt-1 text-xs text-stone-500">
-              Conteúdo institucional editável no painel administrativo.
+              Perfis oficiais geridos exclusivamente pela administração da ORERA. Clique num cartão para consultar a biografia completa.
             </p>
-            <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-3">
-              {(settings?.leadershipJson ?? []).map((leader, idx) => (
-                <div key={idx} className="rounded-2xl border border-purple-100 bg-white p-5">
-                  <p className="text-xs font-bold text-[#5B21B6]">{leader.role}</p>
-                  <h3 className="mt-1 text-base font-bold text-[#2E1065]">{leader.name}</h3>
-                  <p className="mt-2 text-sm text-stone-600">{leader.bio}</p>
-                </div>
-              ))}
-            </div>
+            {(data.responsibleEntities ?? []).length === 0 ? (
+              <div className="mt-4 rounded-2xl border border-purple-100 bg-white p-6 text-sm text-stone-500">
+                Nenhuma entidade responsável publicada pela administração de momento.
+              </div>
+            ) : (
+              <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-3">
+                {(data.responsibleEntities ?? []).map((ent) => (
+                  <button
+                    key={ent.id}
+                    type="button"
+                    onClick={() => setSelectedEntity(ent)}
+                    className="text-left rounded-2xl border border-purple-100 bg-white p-5 hover:border-[#7C3AED] transition-colors shadow-xs"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="h-12 w-12 overflow-hidden rounded-full border border-purple-200 bg-purple-100 flex items-center justify-center shrink-0">
+                        {ent.photoUrl ? (
+                          <img
+                            src={resolveAssetUrl(ent.photoUrl)}
+                            alt={ent.fullName}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <User className="h-5 w-5 text-[#5B21B6]" aria-hidden="true" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-[#5B21B6] truncate">{ent.roleTitle}</p>
+                        <h3 className="text-base font-bold text-[#2E1065] truncate">{ent.fullName}</h3>
+                        {ent.responsibilityArea && (
+                          <p className="text-[11px] text-stone-500 truncate">{ent.responsibilityArea}</p>
+                        )}
+                      </div>
+                    </div>
+                    <p className="mt-3 text-sm text-stone-600 line-clamp-3">{ent.biography}</p>
+                    <span className="mt-3 inline-block text-xs font-bold text-[#4C1D95] hover:underline">
+                      Ver biografia completa →
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </section>
       )}
@@ -1461,13 +1590,22 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                               handleSummaryChange('project', proj.id, next)
                             }
                           />
-                          <button
-                            type="button"
-                            onClick={() => openProjectModal(proj)}
-                            className="inline-flex items-center gap-1.5 text-xs font-bold text-[#5B21B6] hover:underline"
-                          >
-                            Ver detalhes →
-                          </button>
+                          <div className="flex items-center gap-2">
+                            <ShareMenu
+                              entityType="project"
+                              entityId={proj.id}
+                              title={proj.title}
+                              summary={proj.description}
+                              compact
+                            />
+                            <button
+                              type="button"
+                              onClick={() => openProjectModal(proj)}
+                              className="inline-flex items-center gap-1.5 text-xs font-bold text-[#5B21B6] hover:underline"
+                            >
+                              Ver detalhes →
+                            </button>
+                          </div>
                         </div>
 
                         {commentsOpen && (
@@ -1596,20 +1734,19 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                             }
                           />
                           <div className="flex items-center gap-3">
+                            <ShareMenu
+                              entityType="news"
+                              entityId={item.id}
+                              title={item.title}
+                              summary={item.excerpt}
+                              compact
+                            />
                             <button
                               type="button"
                               onClick={() => openArticleModal(item)}
                               className="text-xs font-bold text-[#5B21B6] hover:underline"
                             >
                               Ler artigo →
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleShareArticle(item)}
-                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-stone-600 hover:text-[#5B21B6]"
-                            >
-                              <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
-                              {copiedArticleId === item.id ? 'Copiada' : 'Partilhar'}
                             </button>
                           </div>
                         </div>
@@ -1730,6 +1867,13 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                           />
 
                           <div className="flex items-center gap-2">
+                            <ShareMenu
+                              entityType="event"
+                              entityId={ev.id}
+                              title={ev.title}
+                              summary={`${ev.eventDate} · ${ev.location}`}
+                              compact
+                            />
                             <button
                               type="button"
                               onClick={() => openEventModal(ev)}
@@ -1842,72 +1986,220 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
       )}
 
       {/* ===================================================================== */}
-      {/* PARTNERS PAGE                                                         */}
+      {/* SUPPORTING COMPANIES PAGE ("EMPRESAS QUE APOIAM A ORERA")             */}
       {/* ===================================================================== */}
-      {activePage === 'partners' && (
-        <section className="mx-auto max-w-[1380px] px-4 py-12 sm:px-6 lg:px-8">
+      {activePage === 'companies' && (
+        <section className="mx-auto max-w-[1380px] px-4 py-12 sm:px-6 lg:px-8 space-y-8">
           <div className="border-b border-purple-100 pb-6 flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
             <div>
-              <h1 className="font-serif text-3xl font-bold text-[#2E1065]">
-                Parceiros Institucionais
+              <span className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#5B21B6]">
+                Reconhecimento Institucional
+              </span>
+              <h1 className="mt-1 font-serif text-3xl font-bold text-[#2E1065]">
+                Empresas que Apoiam a ORERA
               </h1>
-              <p className="mt-2 text-sm text-stone-600">
-                Organizações aprovadas que colaboram com a ORERA em projectos sociais e
-                comunitários.
+              <p className="mt-2 text-sm text-stone-600 max-w-2xl">
+                Empresas e organizações oficialmente registadas pela administração pelo seu contributo
+                para a protecção, educação e empoderamento das raparigas.
               </p>
             </div>
             <button
               type="button"
-              onClick={onOpenAuth}
+              onClick={() => {
+                onNavigate('support');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
               className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#5B21B6] to-[#4C1D95] px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:from-[#4C1D95] hover:to-[#3B0764] whitespace-nowrap shrink-0"
             >
               <HeartHandshake className="h-4 w-4" aria-hidden="true" />
-              Propor Parceria Institucional
+              Como Apoiar a ORERA
             </button>
           </div>
 
-          <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-2">
-            {data.partners.map((partner) => {
-              const related = data.projects.filter((p) => p.partnerId === partner.id);
-              return (
+          {(data.supportingCompanies ?? []).length === 0 ? (
+            <div className="rounded-2xl border border-purple-100 bg-[#FAF7FF]/60 p-10 text-center space-y-3">
+              <Building2 className="mx-auto h-10 w-10 text-[#5B21B6]/50" aria-hidden="true" />
+              <h2 className="font-serif text-lg font-bold text-[#2E1065]">
+                Lista de Empresas Apoiantes em Actualização
+              </h2>
+              <p className="mx-auto max-w-lg text-sm text-stone-600">
+                Ainda não existem empresas publicadas nesta secção. Apenas organizações reais
+                validadas pelo superadministrador da ORERA são exibidas aqui.
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate('support')}
+                className="inline-flex items-center gap-2 rounded-full border border-purple-200 bg-white px-4 py-2 text-xs font-bold text-[#4C1D95] hover:bg-purple-50"
+              >
+                Consultar modalidades de apoio →
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+              {(data.supportingCompanies ?? []).map((company) => (
                 <div
-                  key={partner.id}
-                  className="rounded-2xl border border-purple-100 bg-white p-6 space-y-3 shadow-xs"
+                  key={company.id}
+                  className="rounded-2xl border border-purple-100 bg-white p-6 space-y-4 shadow-xs"
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-xs font-bold text-[#5B21B6]">{partner.sector}</p>
-                      <h2 className="mt-1 font-serif text-xl font-bold text-[#2E1065]">
-                        {partner.organizationName}
+                  <div className="flex items-start gap-4">
+                    <div className="h-14 w-14 overflow-hidden rounded-xl border border-purple-100 bg-purple-50 flex items-center justify-center shrink-0">
+                      {company.logoUrl ? (
+                        <img
+                          src={resolveAssetUrl(company.logoUrl)}
+                          alt={company.name}
+                          className="h-full w-full object-contain p-1.5"
+                        />
+                      ) : (
+                        <Building2 className="h-6 w-6 text-[#5B21B6]" aria-hidden="true" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#5B21B6]">{company.supportType}</p>
+                      <h2 className="mt-0.5 font-serif text-lg font-bold text-[#2E1065]">
+                        {company.name}
                       </h2>
                     </div>
-                    <Building2 className="h-5 w-5 text-purple-300 shrink-0" aria-hidden="true" />
                   </div>
-                  <p className="text-sm leading-relaxed text-stone-600">{partner.description}</p>
-                  {partner.website && (
+                  <p className="text-sm leading-relaxed text-stone-600">{company.description}</p>
+                  {company.website && (
                     <a
-                      href={partner.website}
+                      href={company.website}
                       target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5B21B6] hover:underline"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#5B21B6] hover:underline break-all"
                     >
-                      <Globe className="h-3.5 w-3.5" aria-hidden="true" />
-                      {partner.website}
+                      <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      {company.website}
                     </a>
                   )}
-                  {related.length > 0 && (
-                    <div className="border-t border-purple-100 pt-3">
-                      <p className="text-xs font-bold text-[#2E1065]">Projectos em Colaboração:</p>
-                      <ul className="mt-1.5 space-y-1 text-xs text-stone-600">
-                        {related.map((p) => (
-                          <li key={p.id}>· {p.title}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
                 </div>
-              );
-            })}
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SUPPORT ORERA PAGE ("APOIAR A ORERA")                                 */}
+      {/* ===================================================================== */}
+      {activePage === 'support' && (
+        <section className="mx-auto max-w-[1380px] px-4 py-12 sm:px-6 lg:px-8 space-y-12">
+          <div className="rounded-3xl bg-gradient-to-br from-[#3B0764] via-[#4C1D95] to-[#5B21B6] p-8 sm:p-10 text-white shadow-xl">
+            <div className="max-w-3xl space-y-4">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-bold uppercase tracking-wider text-purple-100">
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                Solidariedade e Impacto Social
+              </span>
+              <h1 className="font-serif text-3xl sm:text-4xl font-bold leading-tight">
+                {data.supportConfig?.title || 'Apoiar a ORERA'}
+              </h1>
+              <p className="text-sm sm:text-base leading-relaxed text-purple-100">
+                {data.supportConfig?.subtitle ||
+                  'Qualquer apoio institucional, material, técnico ou voluntário contribui para ampliar a protecção, educação e dignidade das raparigas e jovens mulheres.'}
+              </p>
+              <div className="pt-2 flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('contact')}
+                  className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-xs font-bold text-[#4C1D95] hover:bg-purple-50"
+                >
+                  <Mail className="h-4 w-4" aria-hidden="true" />
+                  Contactar a Administração
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('companies')}
+                  className="inline-flex items-center gap-2 rounded-full border border-white/40 px-5 py-2.5 text-xs font-bold text-white hover:bg-white/10"
+                >
+                  <Building2 className="h-4 w-4" aria-hidden="true" />
+                  Empresas que Apoiam a ORERA
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+            <div className="rounded-2xl border border-purple-100 bg-white p-6 space-y-2.5 shadow-xs">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-100 text-[#5B21B6]">
+                <Building2 className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <h2 className="font-serif text-xl font-bold text-[#2E1065]">Apoio Institucional</h2>
+              <p className="text-sm leading-relaxed text-stone-600">
+                {data.supportConfig?.institutionalText}
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-purple-100 bg-white p-6 space-y-2.5 shadow-xs">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-100 text-[#5B21B6]">
+                <HeartHandshake className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <h2 className="font-serif text-xl font-bold text-[#2E1065]">Apoio Material</h2>
+              <p className="text-sm leading-relaxed text-stone-600">
+                {data.supportConfig?.materialText}
+              </p>
+            </div>
+
+            <div className="rounded-2xl border border-purple-100 bg-white p-6 space-y-2.5 shadow-xs">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-100 text-[#5B21B6]">
+                <Award className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <h2 className="font-serif text-xl font-bold text-[#2E1065]">
+                Apoio Técnico e Formação
+              </h2>
+              <p className="text-sm leading-relaxed text-stone-600">
+                {data.supportConfig?.technicalText}
+              </p>
+            </div>
+
+            {data.supportConfig?.volunteerEnabled !== false && (
+              <div className="rounded-2xl border border-purple-100 bg-white p-6 space-y-2.5 shadow-xs">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-100 text-[#5B21B6]">
+                  <Users className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <h2 className="font-serif text-xl font-bold text-[#2E1065]">
+                  Voluntariado e Critérios de Adesão
+                </h2>
+                <p className="text-sm leading-relaxed text-stone-600">
+                  {data.supportConfig?.volunteerText}
+                </p>
+                <button
+                  type="button"
+                  onClick={onOpenAuth}
+                  className="mt-2 inline-flex items-center gap-1.5 text-xs font-bold text-[#5B21B6] hover:underline"
+                >
+                  Candidatar-me a Voluntária / Membro →
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-purple-200 bg-[#FAF7FF] p-6 sm:p-8 flex flex-col md:flex-row md:items-center md:justify-between gap-6">
+            <div className="space-y-2 max-w-2xl">
+              <h2 className="font-serif text-xl font-bold text-[#2E1065]">
+                Canais Oficiais de Coordenação e Contacto
+              </h2>
+              <p className="text-sm text-stone-600">
+                {data.supportConfig?.contactNote ||
+                  'Para formalizar apoios ou obter orientações institucionais, utilize exclusivamente os canais oficiais da ORERA.'}
+              </p>
+              <div className="pt-2 flex flex-wrap gap-5 text-sm text-[#2E1065] font-medium">
+                <span className="inline-flex items-center gap-2">
+                  <Mail className="h-4 w-4 text-[#5B21B6]" aria-hidden="true" />
+                  {settings?.email || 'associacaoorera.org@gmail.com'}
+                </span>
+                <span className="inline-flex items-center gap-2">
+                  <Phone className="h-4 w-4 text-[#5B21B6]" aria-hidden="true" />
+                  {settings?.phone}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('contact')}
+              className="rounded-full bg-[#4C1D95] px-6 py-3 text-xs font-bold uppercase tracking-wider text-white hover:bg-[#3B0764] shrink-0"
+            >
+              Enviar Proposta de Apoio
+            </button>
           </div>
         </section>
       )}
@@ -2073,6 +2365,14 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                 />
               </div>
 
+              {/* Social & Link Sharing */}
+              <ShareMenu
+                entityType="project"
+                entityId={selectedProject.id}
+                title={selectedProject.title}
+                summary={selectedProject.description}
+              />
+
               {/* Prominent Star Likes, Views & Comments at visible top/body of modal */}
               <PublicationFeedbackPanel
                 entityType="project"
@@ -2169,6 +2469,13 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                 />
               </div>
 
+              <ShareMenu
+                entityType="news"
+                entityId={selectedArticle.id}
+                title={selectedArticle.title}
+                summary={selectedArticle.excerpt}
+              />
+
               {/* Prominent Star Likes, Views & Comments at visible top/body of modal */}
               <PublicationFeedbackPanel
                 entityType="news"
@@ -2232,6 +2539,12 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
               <p className="text-sm leading-relaxed text-stone-600">
                 {selectedEventFeedback.description}
               </p>
+              <ShareMenu
+                entityType="event"
+                entityId={selectedEventFeedback.id}
+                title={selectedEventFeedback.title}
+                summary={`${selectedEventFeedback.eventDate} · ${selectedEventFeedback.location}`}
+              />
               <PublicationFeedbackPanel
                 entityType="event"
                 entityId={selectedEventFeedback.id}
@@ -2330,6 +2643,56 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                 </button>
               </form>
             )}
+          </div>
+        </div>
+      )}
+
+      {selectedEntity && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1E103C]/65 p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="my-auto w-full max-w-lg rounded-2xl bg-white shadow-2xl overflow-hidden border border-purple-100">
+            <div className="flex items-center justify-between border-b border-purple-100 px-6 py-4 bg-[#FAF7FF]">
+              <div>
+                <p className="text-xs font-bold text-[#5B21B6]">{selectedEntity.roleTitle}</p>
+                <h3 className="font-serif text-lg font-bold text-[#2E1065]">
+                  {selectedEntity.fullName}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedEntity(null)}
+                className="rounded-full p-1.5 text-stone-500 hover:bg-purple-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4">
+              <div className="flex items-center gap-4">
+                <div className="h-20 w-20 overflow-hidden rounded-full border-2 border-purple-200 bg-purple-100 flex items-center justify-center shrink-0">
+                  {selectedEntity.photoUrl ? (
+                    <img
+                      src={resolveAssetUrl(selectedEntity.photoUrl)}
+                      alt={selectedEntity.fullName}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <User className="h-8 w-8 text-[#5B21B6]" aria-hidden="true" />
+                  )}
+                </div>
+                <div>
+                  <p className="text-xs text-stone-500">Área de Responsabilidade</p>
+                  <p className="text-sm font-bold text-[#2E1065]">
+                    {selectedEntity.responsibilityArea || 'Direcção Institucional'}
+                  </p>
+                </div>
+              </div>
+              <div className="rounded-xl border border-purple-100 bg-[#FAF7FF]/60 p-4 text-sm leading-relaxed text-stone-700 whitespace-pre-line">
+                {selectedEntity.biography}
+              </div>
+            </div>
           </div>
         </div>
       )}

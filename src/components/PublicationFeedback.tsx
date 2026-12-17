@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Lock, MessageSquare, Send, Star, Trash2, User } from 'lucide-react';
+import { Check, Edit3, Lock, MessageSquare, Send, Star, Trash2, User, X } from 'lucide-react';
 import { authFetch } from '../lib/authClient';
 import {
   addLocalFallbackComment,
@@ -60,7 +60,7 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
     }
   }, [summary]);
 
-  const handleStarLikeClick = async (e: React.MouseEvent) => {
+  const handleStarRateClick = async (e: React.MouseEvent, starValue?: number) => {
     e.stopPropagation();
     if (!session) {
       onRequireAuth();
@@ -69,17 +69,32 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
     if (toggling) return;
     setToggling(true);
 
-    // Optimistic update
-    const nextLiked = !localSummary.userLiked;
-    const optimisticCount = Math.max(0, (localSummary.likesCount ?? 0) + (nextLiked ? 1 : -1));
+    const targetRating = starValue ?? (localSummary.userLiked ? 0 : 5);
+    const isRemoval = targetRating === 0;
+    const prevCount = localSummary.ratingsCount ?? localSummary.likesCount ?? 0;
+    const prevTotal = localSummary.totalStars ?? prevCount * (localSummary.averageStars || 5);
+    const hadRating = Boolean(localSummary.userRating);
+
+    let nextCount = prevCount;
+    let nextTotal = prevTotal;
+    if (isRemoval && hadRating) {
+      nextCount = Math.max(0, prevCount - 1);
+      nextTotal = Math.max(0, prevTotal - (localSummary.userRating ?? 5));
+    } else if (!isRemoval && hadRating) {
+      nextTotal = Math.max(0, prevTotal - (localSummary.userRating ?? 5) + targetRating);
+    } else if (!isRemoval) {
+      nextCount = prevCount + 1;
+      nextTotal = prevTotal + targetRating;
+    }
+
     const optimistic: PublicationSummary = {
       ...localSummary,
-      userLiked: nextLiked,
-      likesCount: optimisticCount,
-      ratingsCount: optimisticCount,
-      totalStars: optimisticCount,
-      averageStars: optimisticCount > 0 ? 5 : 0,
-      userRating: nextLiked ? 5 : null,
+      userLiked: !isRemoval,
+      likesCount: nextCount,
+      ratingsCount: nextCount,
+      totalStars: nextTotal,
+      averageStars: nextCount > 0 ? Number((nextTotal / nextCount).toFixed(1)) : 0,
+      userRating: isRemoval ? null : targetRating,
     };
     setLocalSummary(optimistic);
     onSummaryChange?.(optimistic);
@@ -87,10 +102,14 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
     try {
       let synced = false;
 
-      // 1. Try Express API if active
+      // 1. Primary Express PostgreSQL persistence
       try {
-        const res = await authFetch(`./api/publications/${entityType}/${entityId}/like`, {
+        const endpoint = isRemoval
+          ? `./api/publications/${entityType}/${entityId}/like`
+          : `./api/publications/${entityType}/${entityId}/stars`;
+        const res = await authFetch(endpoint, {
           method: 'POST',
+          body: isRemoval ? undefined : JSON.stringify({ rating: targetRating }),
         });
         const ct = res.headers.get('content-type') || '';
         if (res.ok && ct.includes('application/json')) {
@@ -102,25 +121,25 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
           }
         }
       } catch {
-        // Static GitHub Pages environment has no /api
+        // Static GitHub Pages fallback below
       }
 
-      // 2. Sync to Supabase publication_likes
-      const sbResult = await toggleSupabaseStarLike(entityType, entityId, session.user.uid);
-      if (sbResult?.ok) {
-        const refreshed = await fetchSupabasePublicationFeedback(
-          entityType,
-          entityId,
-          session.user.uid,
-        );
-        if (refreshed.summary) {
-          setLocalSummary(refreshed.summary);
-          onSummaryChange?.(refreshed.summary);
-          synced = true;
+      if (!synced) {
+        const sbResult = await toggleSupabaseStarLike(entityType, entityId, session.user.uid);
+        if (sbResult?.ok) {
+          const refreshed = await fetchSupabasePublicationFeedback(
+            entityType,
+            entityId,
+            session.user.uid,
+          );
+          if (refreshed.summary) {
+            setLocalSummary(refreshed.summary);
+            onSummaryChange?.(refreshed.summary);
+            synced = true;
+          }
         }
       }
 
-      // 3. Local static fallback if neither backend nor Supabase SQL tables are provisioned yet
       if (!synced) {
         const localRes = toggleLocalFallbackStarLike(entityType, entityId, session.user.uid);
         const merged: PublicationSummary = {
@@ -138,32 +157,32 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
     }
   };
 
-  const likesCount = localSummary.likesCount ?? 0;
+  const ratingsCount = localSummary.ratingsCount ?? localSummary.likesCount ?? 0;
+  const averageStars = localSummary.averageStars ?? 0;
   const commentsCount = localSummary.commentsCount ?? 0;
-  const liked = Boolean(localSummary.userLiked);
+  const liked = Boolean(localSummary.userLiked || localSummary.userRating);
 
   return (
     <div
       className="flex flex-wrap items-center gap-2"
       role="group"
-      aria-label="Reações e comentários"
+      aria-label="Avaliações em estrelas e comentários"
     >
-      {/* Direct Star Like Toggle */}
       <button
         type="button"
-        onClick={handleStarLikeClick}
+        onClick={(e) => handleStarRateClick(e)}
         disabled={toggling}
         aria-pressed={liked}
         title={
           session
             ? liked
-              ? 'Remover estrela (descurtir)'
-              : 'Dar estrela (curtir)'
-            : 'Entre com Google para dar estrela'
+              ? `Sua avaliação: ${localSummary.userRating ?? 5}★ (clique para remover)`
+              : 'Avaliar com estrela'
+            : 'Entre com Google para avaliar com estrelas'
         }
         className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition-all tabular-nums ${
           liked
-            ? 'border-amber-300 bg-amber-50 text-amber-800 shadow-2xs'
+            ? 'border-amber-300 bg-amber-50 text-amber-900 shadow-2xs'
             : 'border-purple-200 bg-[#FAF7FF] text-[#2E1065] hover:border-amber-300 hover:bg-amber-50/70'
         }`}
       >
@@ -173,10 +192,11 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
           }`}
           aria-hidden="true"
         />
-        <span>{likesCount}</span>
+        <span>
+          {ratingsCount > 0 ? `${averageStars.toFixed(1)} (${ratingsCount})` : '0'}
+        </span>
       </button>
 
-      {/* Comments Toggle Button */}
       <button
         type="button"
         onClick={(e) => {
@@ -224,6 +244,10 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
   const [loading, setLoading] = useState(true);
   const [commentText, setCommentText] = useState('');
   const [submittingComment, setSubmittingComment] = useState(false);
+  const [savingStar, setSavingStar] = useState(false);
+  const [hoverStar, setHoverStar] = useState<number | null>(null);
+  const [editingCommentId, setEditingCommentId] = useState<number | null>(null);
+  const [editingText, setEditingText] = useState('');
   const [feedbackMsg, setFeedbackMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
@@ -238,9 +262,29 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
 
   const loadFeedback = useCallback(async () => {
     try {
-      let loadedFromRemote = false;
+      let loadedFromExpress = false;
 
-      // 1. Check Supabase Realtime database first
+      // 1. Express PostgreSQL backend is authoritative when active
+      try {
+        const url = `./api/publications/${entityType}/${entityId}/feedback`;
+        const res = session ? await authFetch(url).catch(() => fetch(url)) : await fetch(url);
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json')) {
+          const json = (await res.json()) as {
+            summary?: PublicationSummary;
+            comments?: PublicationComment[];
+          };
+          if (json.summary) setSummary(json.summary);
+          if (Array.isArray(json.comments)) setComments(json.comments);
+          loadedFromExpress = true;
+        }
+      } catch {
+        // Static deployment omits Express API
+      }
+
+      if (loadedFromExpress) return;
+
+      // 2. Supabase fallback for static deployments
       const sbData = await fetchSupabasePublicationFeedback(
         entityType,
         entityId,
@@ -252,43 +296,16 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
           viewsCount: Math.max(sbData.summary!.viewsCount, prev.viewsCount ?? 0),
         }));
         setComments(sbData.comments);
-        loadedFromRemote = true;
+        return;
       }
 
-      // 2. Also query Express backend if active and merge
-      try {
-        const url = `./api/publications/${entityType}/${entityId}/feedback`;
-        const res = session ? await authFetch(url).catch(() => fetch(url)) : await fetch(url);
-        const ct = res.headers.get('content-type') || '';
-        if (res.ok && ct.includes('application/json')) {
-          const json = (await res.json()) as {
-            summary?: PublicationSummary;
-            comments?: PublicationComment[];
-          };
-          if (!loadedFromRemote) {
-            if (json.summary) setSummary(json.summary);
-            if (Array.isArray(json.comments)) setComments(json.comments);
-            loadedFromRemote = true;
-          } else if (json.summary) {
-            setSummary((prev) => ({
-              ...prev,
-              viewsCount: Math.max(prev.viewsCount ?? 0, json.summary?.viewsCount ?? 0),
-            }));
-          }
-        }
-      } catch {
-        // Static deployment omits Express API
-      }
-
-      // 3. Static local fallback if neither remote source returned records
-      if (!loadedFromRemote) {
-        const local = getLocalFallbackEngagement(entityType, entityId, session?.user.uid ?? null);
-        setSummary((prev) => ({
-          ...local.summary,
-          viewsCount: Math.max(local.summary.viewsCount, prev.viewsCount ?? 0),
-        }));
-        setComments(local.comments);
-      }
+      // 3. Static local fallback
+      const local = getLocalFallbackEngagement(entityType, entityId, session?.user.uid ?? null);
+      setSummary((prev) => ({
+        ...local.summary,
+        viewsCount: Math.max(local.summary.viewsCount, prev.viewsCount ?? 0),
+      }));
+      setComments(local.comments);
     } finally {
       setLoading(false);
     }
@@ -302,6 +319,39 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
     });
     return () => unsub();
   }, [entityType, entityId, loadFeedback]);
+
+  const handleSelectStars = async (rating: number) => {
+    if (!session) {
+      onRequireAuth();
+      return;
+    }
+    setSavingStar(true);
+    setFeedbackMsg(null);
+    try {
+      const res = await authFetch(`./api/publications/${entityType}/${entityId}/stars`, {
+        method: 'POST',
+        body: JSON.stringify({ rating }),
+      });
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const json = (await res.json()) as { summary?: PublicationSummary };
+        if (json.summary) {
+          setSummary(json.summary);
+          await onEngagementUpdated?.(json.summary);
+          setFeedbackMsg({ ok: true, text: `Avaliação de ${rating} estrela(s) guardada.` });
+          return;
+        }
+      }
+      const sbRes = await toggleSupabaseStarLike(entityType, entityId, session.user.uid);
+      if (sbRes?.ok) {
+        await loadFeedback();
+      }
+    } catch {
+      setFeedbackMsg({ ok: false, text: 'Não foi possível guardar a avaliação em estrelas.' });
+    } finally {
+      setSavingStar(false);
+    }
+  };
 
   const handlePostComment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -318,7 +368,6 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
       let postedComment: PublicationComment | null = null;
       let nextSummary: PublicationSummary | null = null;
 
-      // 1. Try Express backend if running
       try {
         const res = await authFetch(`./api/publications/${entityType}/${entityId}/comments`, {
           method: 'POST',
@@ -337,22 +386,22 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
         // Static mode
       }
 
-      // 2. Persist in Supabase real-time comments table
-      const sbPosted = await postSupabaseComment(
-        entityType,
-        entityId,
-        {
-          userId: session.user.uid,
-          displayName: session.user.displayName,
-          avatarUrl: session.user.avatarUrl || '',
-        },
-        clean,
-      );
-      if (sbPosted) {
-        postedComment = sbPosted;
+      if (!postedComment) {
+        const sbPosted = await postSupabaseComment(
+          entityType,
+          entityId,
+          {
+            userId: session.user.uid,
+            displayName: session.user.displayName,
+            avatarUrl: session.user.avatarUrl || '',
+          },
+          clean,
+        );
+        if (sbPosted) {
+          postedComment = sbPosted;
+        }
       }
 
-      // 3. Fallback local store if neither backend nor Supabase table responded
       if (!postedComment) {
         const localRes = addLocalFallbackComment(
           entityType,
@@ -386,6 +435,27 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
     }
   };
 
+  const handleSaveEditComment = async (commentId: number) => {
+    const clean = editingText.trim();
+    if (clean.length < 2) return;
+    try {
+      const res = await authFetch(`./api/publications/comments/${commentId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ content: clean }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { comment?: PublicationComment };
+        if (json.comment) {
+          setComments((prev) => prev.map((c) => (c.id === commentId ? json.comment! : c)));
+        }
+        setEditingCommentId(null);
+        setEditingText('');
+      }
+    } catch {
+      setFeedbackMsg({ ok: false, text: 'Não foi possível editar o comentário.' });
+    }
+  };
+
   const handleDeleteComment = async (commentId: number) => {
     if (!session) {
       onRequireAuth();
@@ -413,27 +483,64 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
   const isModerator =
     session &&
     ['editor', 'coordenador', 'administrador', 'superadministrador'].includes(session.user.role);
+  const displayedStars = hoverStar ?? summary.userRating ?? 0;
 
   return (
     <div className={compact ? 'space-y-3' : 'space-y-4'}>
       {showActionBar && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-purple-100 bg-[#FAF7FF] px-4 py-3">
-          <PublicationActionBar
-            entityType={entityType}
-            entityId={entityId}
-            summary={summary}
-            session={session}
-            onRequireAuth={onRequireAuth}
-            onSummaryChange={(next) => {
-              setSummary(next);
-              void onEngagementUpdated?.(next);
-            }}
-          />
-          <span className="text-[11px] font-medium text-stone-500">
-            {session
-              ? `Conectada(o) como ${session.user.displayName}`
-              : 'Entre com Google para dar estrela e comentar'}
-          </span>
+        <div className="rounded-2xl border border-purple-100 bg-[#FAF7FF] px-4 py-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <PublicationActionBar
+              entityType={entityType}
+              entityId={entityId}
+              summary={summary}
+              session={session}
+              onRequireAuth={onRequireAuth}
+              onSummaryChange={(next) => {
+                setSummary(next);
+                void onEngagementUpdated?.(next);
+              }}
+            />
+            <span className="text-[11px] font-medium text-stone-500">
+              {session
+                ? `Conectada(o) como ${session.user.displayName}`
+                : 'Entre com Google para avaliar e comentar'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-purple-100/80 pt-2">
+            <span className="text-xs font-bold text-[#2E1065]">
+              Avaliar publicação (1 a 5 estrelas):
+            </span>
+            <div className="flex items-center gap-1" role="radiogroup" aria-label="Escolher de 1 a 5 estrelas">
+              {[1, 2, 3, 4, 5].map((star) => {
+                const active = star <= displayedStars;
+                return (
+                  <button
+                    key={star}
+                    type="button"
+                    disabled={savingStar}
+                    onMouseEnter={() => setHoverStar(star)}
+                    onMouseLeave={() => setHoverStar(null)}
+                    onClick={() => void handleSelectStars(star)}
+                    aria-label={`${star} estrela${star > 1 ? 's' : ''}`}
+                    className="rounded-md p-1 transition-transform hover:scale-110 disabled:opacity-60"
+                  >
+                    <Star
+                      className={`h-5 w-5 ${
+                        active ? 'fill-amber-400 text-amber-500' : 'text-stone-300'
+                      }`}
+                    />
+                  </button>
+                );
+              })}
+              <span className="ml-2 text-xs font-bold text-stone-600 tabular-nums">
+                {summary.ratingsCount > 0
+                  ? `${summary.averageStars.toFixed(1)} ★ (${summary.ratingsCount})`
+                  : 'Sem avaliações'}
+              </span>
+            </div>
+          </div>
         </div>
       )}
 
@@ -449,12 +556,11 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
         </div>
       )}
 
-      {/* Real-time Comments Section */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <h4 className="font-serif text-sm font-bold text-[#2E1065] flex items-center gap-2">
             <MessageSquare className="h-4 w-4 text-[#5B21B6]" aria-hidden="true" />
-            <span>Comentários em Tempo Real ({summary.commentsCount ?? comments.length})</span>
+            <span>Comentários ({summary.commentsCount ?? comments.length})</span>
           </h4>
         </div>
 
@@ -474,7 +580,7 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
                 )}
               </div>
               <textarea
-                rows={compact ? 2 : 2}
+                rows={2}
                 required
                 value={commentText}
                 onChange={(e) => setCommentText(e.target.value)}
@@ -502,7 +608,7 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
             <span className="flex items-center gap-2 text-xs text-stone-700">
               <Lock className="h-4 w-4 text-[#5B21B6] shrink-0" aria-hidden="true" />
               <span>
-                Inicie sessão com a sua conta Google para comentar e dar estrela nesta publicação.
+                Inicie sessão com a sua conta Google para comentar e avaliar com estrelas.
               </span>
             </span>
             <span className="rounded-full bg-[#4C1D95] px-3.5 py-1.5 text-[11px] font-bold text-white shrink-0">
@@ -514,16 +620,20 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
         {loading ? (
           <p className="text-xs text-stone-500">A carregar comentários...</p>
         ) : comments.length === 0 ? (
-          <p className="text-xs text-stone-500">Ainda não existem comentários. Seja a primeira pessoa a comentar.</p>
+          <p className="text-xs text-stone-500">
+            Ainda não existem comentários. Seja a primeira pessoa a comentar.
+          </p>
         ) : (
           <div className={`space-y-2.5 ${compact ? 'max-h-56 overflow-y-auto pr-1' : ''}`}>
             {comments.map((c) => {
-              const canDelete = Boolean(
+              const isAuthor = Boolean(
                 session &&
                   (String(c.userId) === String(session.user.id) ||
-                    String(c.userId) === String(session.user.uid) ||
-                    isModerator),
+                    String(c.userId) === String(session.user.uid)),
               );
+              const canEditOrDelete = isAuthor || Boolean(isModerator);
+              const isEditing = editingCommentId === c.id;
+
               return (
                 <div
                   key={c.id}
@@ -553,23 +663,65 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
                             hour: '2-digit',
                             minute: '2-digit',
                           })}
+                          {c.editedAt && ' · Editado'}
                         </p>
                       </div>
                     </div>
-                    {canDelete && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteComment(c.id)}
-                        className="rounded-lg p-1 text-stone-400 hover:bg-red-50 hover:text-red-700 shrink-0"
-                        aria-label="Eliminar comentário"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                    {canEditOrDelete && !isEditing && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingCommentId(c.id);
+                            setEditingText(c.content);
+                          }}
+                          className="rounded-lg p-1 text-stone-400 hover:bg-purple-50 hover:text-[#5B21B6]"
+                          aria-label="Editar comentário"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteComment(c.id)}
+                          className="rounded-lg p-1 text-stone-400 hover:bg-red-50 hover:text-red-700"
+                          aria-label="Eliminar comentário"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     )}
                   </div>
-                  <p className="text-xs leading-relaxed text-stone-700 whitespace-pre-line pl-9">
-                    {c.content}
-                  </p>
+
+                  {isEditing ? (
+                    <div className="pl-9 space-y-2">
+                      <textarea
+                        rows={2}
+                        value={editingText}
+                        onChange={(e) => setEditingText(e.target.value)}
+                        className="w-full rounded-xl border border-purple-200 px-3 py-1.5 text-xs text-stone-900 focus:border-[#5B21B6] focus:outline-none"
+                      />
+                      <div className="flex justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingCommentId(null)}
+                          className="inline-flex items-center gap-1 rounded-full border border-stone-200 px-2.5 py-1 text-[11px] font-semibold text-stone-600 hover:bg-stone-50"
+                        >
+                          <X className="h-3 w-3" /> Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveEditComment(c.id)}
+                          className="inline-flex items-center gap-1 rounded-full bg-[#4C1D95] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#3B0764]"
+                        >
+                          <Check className="h-3 w-3" /> Guardar
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs leading-relaxed text-stone-700 whitespace-pre-line pl-9">
+                      {c.content}
+                    </p>
+                  )}
                 </div>
               );
             })}

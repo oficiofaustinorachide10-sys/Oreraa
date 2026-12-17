@@ -36,6 +36,10 @@ export interface DbUser {
   guardianConsent: boolean;
   profileCompleted: boolean;
   welcomeEmailSent: boolean;
+  adminWelcomeSeen: boolean;
+  notificationPermissionStatus: string;
+  chatRestrictedUntil: Date | null;
+  chatSuspendedReason: string | null;
   notificationPrefs: {
     emailAlerts: boolean;
     eventAlerts: boolean;
@@ -174,7 +178,8 @@ async function verifyBearerToken(token: string): Promise<VerifiedIdentity | null
 export async function syncAuthenticatedUser(identity: VerifiedIdentity): Promise<DbUser> {
   await ensureDatabaseReady();
   const email = identity.email;
-  const isOwnerAdmin = email === INITIAL_ADMIN_EMAIL.toLowerCase();
+  const isOwnerAdmin =
+    email === INITIAL_ADMIN_EMAIL.toLowerCase() && identity.emailVerified;
 
   let existing = await db
     .select()
@@ -192,9 +197,10 @@ export async function syncAuthenticatedUser(identity: VerifiedIdentity): Promise
 
   if (existing.length > 0) {
     const current = existing[0];
-    const nextRole =
-      isOwnerAdmin && current.role !== 'superadministrador'
-        ? 'superadministrador'
+    const nextRole = isOwnerAdmin
+      ? 'superadministrador'
+      : current.role === 'superadministrador'
+        ? 'administrador'
         : current.role;
 
     const [updated] = await db
@@ -306,4 +312,26 @@ export const requireRole = (allowedRoles: string[]) => {
     }
     next();
   };
+};
+
+export const requireSuperAdmin = (
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction,
+): void => {
+  if (!req.dbUser || !req.authIdentity) {
+    res.status(401).json({ error: 'Autenticação necessária.' });
+    return;
+  }
+  if (
+    req.dbUser.role !== 'superadministrador' ||
+    req.authIdentity.email.toLowerCase() !== INITIAL_ADMIN_EMAIL.toLowerCase() ||
+    !req.authIdentity.emailVerified
+  ) {
+    res.status(403).json({
+      error: 'Acesso restrito exclusivamente à conta principal de Superadministrador.',
+    });
+    return;
+  }
+  next();
 };

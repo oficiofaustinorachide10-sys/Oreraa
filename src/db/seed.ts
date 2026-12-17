@@ -3,12 +3,12 @@ import { createPool, db, ensureDatabaseReady } from './index.ts';
 import {
   activities,
   announcements,
+  chatGroups,
   documents,
   events,
   gallery,
   news,
   organizationSettings,
-  partners,
   projects,
 } from './schema.ts';
 
@@ -20,6 +20,14 @@ async function ensureRuntimeSchema(): Promise<void> {
     await pool.query(`
       ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_completed boolean NOT NULL DEFAULT false;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS welcome_email_sent boolean NOT NULL DEFAULT false;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_welcome_seen boolean NOT NULL DEFAULT false;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS notification_permission_status text NOT NULL DEFAULT 'default';
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS chat_restricted_until timestamp;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS chat_suspended_reason text;
+      ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS support_config_json jsonb;
+      ALTER TABLE publication_comments ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'ativo';
+      ALTER TABLE publication_comments ADD COLUMN IF NOT EXISTS edited_at timestamp;
+      ALTER TABLE publication_comments ADD COLUMN IF NOT EXISTS edit_history_json jsonb;
       CREATE TABLE IF NOT EXISTS publication_views (
         id serial PRIMARY KEY,
         entity_type varchar(24) NOT NULL,
@@ -29,6 +37,116 @@ async function ensureRuntimeSchema(): Promise<void> {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS publication_views_unique_idx
         ON publication_views (entity_type, entity_id);
+      CREATE TABLE IF NOT EXISTS supporting_companies (
+        id serial PRIMARY KEY,
+        name text NOT NULL,
+        logo_url text,
+        description text NOT NULL,
+        website text,
+        support_type text NOT NULL DEFAULT 'Apoio Institucional',
+        is_active boolean NOT NULL DEFAULT true,
+        created_by integer REFERENCES users(id) ON DELETE SET NULL,
+        created_at timestamp NOT NULL DEFAULT now(),
+        updated_at timestamp NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS responsible_entities (
+        id serial PRIMARY KEY,
+        photo_url text,
+        full_name text NOT NULL,
+        role_title text NOT NULL,
+        biography text NOT NULL,
+        responsibility_area text NOT NULL,
+        display_order integer NOT NULL DEFAULT 0,
+        is_active boolean NOT NULL DEFAULT true,
+        created_at timestamp NOT NULL DEFAULT now(),
+        updated_at timestamp NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS content_revisions (
+        id serial PRIMARY KEY,
+        entity_type text NOT NULL,
+        entity_id text NOT NULL,
+        action text NOT NULL,
+        summary text NOT NULL,
+        snapshot_json jsonb,
+        actor_email text NOT NULL,
+        actor_role text NOT NULL,
+        created_at timestamp NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS chat_groups (
+        id serial PRIMARY KEY,
+        name text NOT NULL,
+        description text NOT NULL DEFAULT '',
+        is_private boolean NOT NULL DEFAULT true,
+        created_by integer REFERENCES users(id) ON DELETE SET NULL,
+        created_at timestamp NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS chat_group_members (
+        id serial PRIMARY KEY,
+        group_id integer NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+        user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        group_role text NOT NULL DEFAULT 'membro',
+        joined_at timestamp NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS chat_messages (
+        id serial PRIMARY KEY,
+        group_id integer NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+        sender_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        reply_to_id integer,
+        content text NOT NULL,
+        attachment_url text,
+        attachment_type text,
+        attachment_name text,
+        moderation_status text NOT NULL DEFAULT 'Normal',
+        moderation_reason text,
+        is_hidden boolean NOT NULL DEFAULT false,
+        created_at timestamp NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS chat_reports (
+        id serial PRIMARY KEY,
+        message_id integer NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+        group_id integer NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+        reporter_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        reason text NOT NULL,
+        status text NOT NULL DEFAULT 'Denunciado',
+        created_at timestamp NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS moderation_cases (
+        id serial PRIMARY KEY,
+        target_user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        message_id integer REFERENCES chat_messages(id) ON DELETE SET NULL,
+        comment_id integer REFERENCES publication_comments(id) ON DELETE SET NULL,
+        ai_status text NOT NULL DEFAULT 'Em revisão',
+        ai_risk_score integer NOT NULL DEFAULT 0,
+        ai_analysis text NOT NULL,
+        human_decision text,
+        action_taken text,
+        appeal_text text,
+        appeal_status text,
+        reviewed_by integer REFERENCES users(id) ON DELETE SET NULL,
+        created_at timestamp NOT NULL DEFAULT now(),
+        updated_at timestamp NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS email_logs (
+        id serial PRIMARY KEY,
+        user_id integer REFERENCES users(id) ON DELETE SET NULL,
+        recipient_email text NOT NULL,
+        template text NOT NULL DEFAULT 'welcome',
+        subject text NOT NULL,
+        status text NOT NULL DEFAULT 'pending',
+        provider text NOT NULL DEFAULT 'resend',
+        error_message text,
+        sent_at timestamp,
+        created_at timestamp NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS ai_audit_logs (
+        id serial PRIMARY KEY,
+        actor_email text NOT NULL,
+        mode text NOT NULL DEFAULT 'assistant',
+        prompt text NOT NULL,
+        response_summary text NOT NULL,
+        justification text,
+        created_at timestamp NOT NULL DEFAULT now()
+      );
     `);
   } catch (err) {
     console.warn('Runtime schema sync skipped:', err);
@@ -56,7 +174,7 @@ async function runSeed(): Promise<void> {
         history:
           'A Associação Rede de Raparigas em Acção (ORERA) nasceu da mobilização solidária de raparigas, jovens lideranças e ativistas comunitárias comprometidas com a proteção contra a violência, o acesso à educação e a participação cívica. (Texto institucional editável pela administração)',
         whoWeAre:
-          'Somos uma associação dedicada ao empoderamento, acolhimento e defesa dos direitos das raparigas e mulheres jovens, atuando em rede com escolas, comunidades, voluntárias e organizações parceiras.',
+          'Somos uma associação dedicada ao empoderamento, acolhimento e defesa dos direitos das raparigas e mulheres jovens, atuando em rede com escolas, comunidades, voluntárias e organizações apoiantes.',
         mission:
           'Promover a proteção integral, o apoio rápido às vítimas de violência, a educação e a liderança comunitária das raparigas para que vivam com segurança, autonomia e dignidade.',
         vision:
@@ -64,29 +182,10 @@ async function runSeed(): Promise<void> {
         valuesText:
           'Confidencialidade e Acolhimento · Dignidade Humana · Sororidade e Inclusão · Transparência Institucional · Liderança Juvenil · Tolerância Zero à Violência',
         objectives:
-          '1. Prestar resposta rápida, escuta segura e encaminhamento em situações de violência baseada no género.\n2. Fortalecer a permanência escolar, o apoio psicossocial e a autonomia das raparigas.\n3. Mobilizar coordenadoras comunitárias, voluntárias e parceiros locais na prevenção e proteção.',
+          '1. Prestar resposta rápida, escuta segura e encaminhamento em situações de violência baseada no género.\n2. Fortalecer a permanência escolar, o apoio psicossocial e a autonomia das raparigas.\n3. Mobilizar coordenadoras comunitárias, voluntárias e apoiantes locais na prevenção e proteção.',
         orgStructure:
           'Assembleia Geral · Direção Executiva · Conselho Fiscal · Coordenação de Proteção e Apoio · Coordenação de Projetos e Mobilização · Rede de Voluntárias e Núcleos Comunitários. (Estrutura editável pela administração)',
-        leadershipJson: [
-          {
-            name: 'Coordenação Executiva (A confirmar pela administração)',
-            role: 'Direção Executiva',
-            bio: 'Responsável pela representação institucional e alinhamento estratégico da ORERA.',
-            isDemo: true,
-          },
-          {
-            name: 'Coordenação de Proteção Social (A confirmar pela administração)',
-            role: 'Equipa de Acolhimento e Resposta SOS',
-            bio: 'Coordena o atendimento confidencial às denúncias e encaminhamento jurídico e psicossocial.',
-            isDemo: true,
-          },
-          {
-            name: 'Coordenação de Projetos e Mobilização (A confirmar pela administração)',
-            role: 'Programas e Acção Comunitária',
-            bio: 'Gere as iniciativas comunitárias, acções de prevenção e parcerias institucionais.',
-            isDemo: true,
-          },
-        ],
+        leadershipJson: [],
         email: 'associacaoorera.org@gmail.com',
         phone: 'A confirmar pela administração',
         emergencyPhone: 'Linha de Apoio Rápido (em configuração pela administração)',
@@ -96,42 +195,36 @@ async function runSeed(): Promise<void> {
           instagram: '',
           linkedin: '',
         },
+        supportConfigJson: {
+          title: 'Apoiar a ORERA',
+          subtitle:
+            'O apoio à missão da ORERA fortalece a proteção, a escuta segura e a formação de raparigas e jovens mulheres.',
+          institutionalText:
+            'Empresas, instituições e colectivos interessados em apoiar iniciativas educativas, comunitárias e de proteção podem contactar directamente a nossa equipa institucional.',
+          materialText:
+            'Recebemos materiais escolares, equipamentos educativos, kits de dignidade e recursos logísticos através dos canais oficiais da associação.',
+          technicalText:
+            'Profissionais e entidades podem contribuir com mentoria, capacitação jurídica, apoio psicossocial e formações técnicas.',
+          volunteerEnabled: true,
+          volunteerText:
+            'Pessoas singulares podem juntar-se à rede comunitária solicitando adesão como voluntárias ou membras na plataforma.',
+          contactNote:
+            'Para formalizar qualquer modalidade de apoio, utilize exclusivamente o contacto institucional oficial indicado abaixo.',
+        },
         footerNote:
           'Associação Rede de Raparigas em Acção (ORERA). Canal confidencial de apoio ativo 24h via pedido de socorro na plataforma.',
       });
     }
 
-    const [{ value: partnerCount }] = await db.select({ value: count() }).from(partners);
-    let demoPartnerId: number | null = null;
-    if (partnerCount === 0) {
-      const insertedPartners = await db
-        .insert(partners)
-        .values([
-          {
-            organizationName: 'Rede Comunitária de Apoio Jurídico (Demonstração)',
-            sector: 'Direitos Humanos e Proteção Legal',
-            description:
-              'Registo de demonstração: organização colaboradora para demonstração do diretório de parceiros aprovados e projetos conjuntos.',
-            website: 'https://orera.exemplo.org',
-            contactEmail: 'parceiro.demo@exemplo.org',
-            status: 'aprovado',
-            approvedAt: new Date(),
-            isDemo: true,
-          },
-          {
-            organizationName: 'Centro Educativo Horizonte (Demonstração)',
-            sector: 'Educação e Capacitação Juvenil',
-            description:
-              'Registo de demonstração: parceiro de espaços seguros para oficinas de liderança feminina e alfabetização digital.',
-            website: 'https://horizonte.exemplo.org',
-            contactEmail: 'educacao.demo@exemplo.org',
-            status: 'aprovado',
-            approvedAt: new Date(),
-            isDemo: true,
-          },
-        ])
-        .returning();
-      demoPartnerId = insertedPartners[0]?.id ?? null;
+    const demoPartnerId: number | null = null;
+
+    const [{ value: groupCount }] = await db.select({ value: count() }).from(chatGroups);
+    if (groupCount === 0) {
+      await db.insert(chatGroups).values({
+        name: 'Rede Geral ORERA',
+        description: 'Espaço privado oficial de articulação, entreajuda e partilha entre membras aprovadas.',
+        isPrivate: true,
+      });
     }
 
     const [{ value: projectCount }] = await db.select({ value: count() }).from(projects);

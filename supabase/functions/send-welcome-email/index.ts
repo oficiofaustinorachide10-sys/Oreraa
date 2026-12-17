@@ -70,24 +70,33 @@ Deno.serve(async (req: Request) => {
 
     const safeName = escapeHtml(displayName);
     const safeSite = escapeHtml(publicSiteUrl);
+    const logoUrl = `${safeSite}/assets/aistudio/orera-logo-full.png`;
 
     const html = `
-      <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #ede9fe; border-radius: 16px; overflow: hidden; background: #ffffff;">
-        <div style="background: linear-gradient(135deg, #4C1D95, #6D28D9); padding: 28px; color: #ffffff;">
-          <p style="margin: 0; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; opacity: 0.9;">ORERA — Associação Rede de Raparigas em Acção</p>
-          <h1 style="margin: 8px 0 0; font-size: 22px; line-height: 1.3;">Bem-vinda(o) à nossa rede!</h1>
+      <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 620px; margin: 0 auto; border: 1px solid #e9d5ff; border-radius: 20px; overflow: hidden; background: #ffffff;">
+        <div style="background: #ffffff; padding: 26px 28px 18px; text-align: center; border-bottom: 1px solid #f3e8ff;">
+          <img src="${logoUrl}" alt="ORERA — Associação Rede de Raparigas em Acção" style="height: 64px; width: auto; object-fit: contain; margin-bottom: 10px;" />
+          <p style="margin: 0; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: #6d28d9; font-weight: 700;">ORERA AI · Mensagem Oficial de Boas-Vindas</p>
         </div>
-        <div style="padding: 28px; color: #1c1917;">
+        <div style="background: linear-gradient(135deg, #4C1D95, #6D28D9); padding: 24px 28px; color: #ffffff;">
+          <h1 style="margin: 0; font-size: 22px; line-height: 1.35;">Bem-vindo/a à ORERA — É bom ter-te na nossa rede!</h1>
+        </div>
+        <div style="padding: 28px; color: #1c1917; background: #ffffff;">
           <p style="margin: 0 0 14px; font-size: 15px;">Olá, <strong>${safeName}</strong>,</p>
-          <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.65; color: #44403c;">
-            A sua conta foi criada e autenticada com sucesso na plataforma digital da <strong>ORERA — Associação Rede de Raparigas em Acção</strong>.
+          <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.7; color: #44403c;">
+            A sua conta foi criada e autenticada com sucesso na plataforma digital da <strong>ORERA — Associação Rede de Raparigas em Acção</strong>. É uma honra acolher mais uma voz comprometida com a protecção, a dignidade e o empoderamento das raparigas.
           </p>
-          <p style="margin: 0 0 22px; font-size: 14px; line-height: 1.65; color: #44403c;">
-            Já pode personalizar a sua fotografia de perfil, participar com estrelas e comentários e acompanhar os eventos da nossa rede comunitária.
+          <p style="margin: 0 0 22px; font-size: 14px; line-height: 1.7; color: #44403c;">
+            Já pode personalizar a sua fotografia de perfil, avaliar publicações com estrelas e comentários, acompanhar os nossos projectos e eventos, e solicitar a sua adesão oficial como membro da rede.
           </p>
-          <a href="${safeSite}" style="display: inline-block; background: #5B21B6; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 12px 24px; border-radius: 999px;">
-            Abrir Plataforma ORERA →
+          <a href="${safeSite}" style="display: inline-block; background: #5B21B6; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 12px 26px; border-radius: 999px;">
+            Aceder à Plataforma ORERA →
           </a>
+          <div style="margin-top: 28px; padding-top: 18px; border-top: 1px solid #f5f5f4; font-size: 12px; color: #78716c; line-height: 1.6;">
+            <strong style="color: #4C1D95;">ORERA — Associação Rede de Raparigas em Acção</strong><br />
+            Juntas por uma sociedade mais justa e igualitária.<br />
+            Contacto oficial: associacaoorera.org@gmail.com
+          </div>
         </div>
       </div>
     `;
@@ -101,7 +110,7 @@ Deno.serve(async (req: Request) => {
       body: JSON.stringify({
         from: fromEmail,
         to: [recipientEmail],
-        subject: 'Bem-vinda(o) à ORERA — Rede de Raparigas em Acção!',
+        subject: 'Bem-vindo/a à ORERA — É bom ter-te na nossa rede!',
         html,
       }),
     });

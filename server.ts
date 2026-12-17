@@ -1,23 +1,32 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
-import { and, asc, count, desc, eq, ilike, ne, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, or } from 'drizzle-orm';
 import supabaseConfig from './supabase-config.json';
 import { db, ensureDatabaseReady } from './src/db/index.ts';
 import {
   activities,
+  aiAuditLogs,
   announcements,
   auditLogs,
+  chatGroupMembers,
+  chatGroups,
+  chatMessages,
+  chatReports,
   contactMessages,
+  contentRevisions,
   documents,
+  emailLogs,
   eventRegistrations,
   events,
   gallery,
   internalMessages,
   memberCards,
   memberships,
+  moderationCases,
   news,
   notifications,
   organizationSettings,
@@ -26,7 +35,9 @@ import {
   publicationComments,
   publicationStars,
   publicationViews,
+  responsibleEntities,
   suggestions,
+  supportingCompanies,
   supportRequests,
   users,
 } from './src/db/schema.ts';
@@ -36,8 +47,14 @@ import {
   optionalAuth,
   requireAuth,
   requireRole,
+  requireSuperAdmin,
   type AuthRequest,
 } from './src/middleware/auth.ts';
+import {
+  analyzeChatModerationContext,
+  askOreraAdminAssistant,
+  shouldRunContextualModeration,
+} from './src/lib/oreraAi.ts';
 
 const app = express();
 const PORT = Number(process.env['PORT'] || 3000);
@@ -104,6 +121,54 @@ function slugify(input: string): string {
       .replace(/^-+|-+$/g, '')
       .slice(0, 64) || `item-${Date.now()}`
   );
+}
+
+function sanitizeAttachmentSource(
+  value: unknown,
+  maxLen = 5_000_000,
+): { url: string; type: 'image' | 'document' } | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLen) return null;
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return { url: trimmed, type: 'image' };
+  }
+  if (/^data:application\/pdf;base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return { url: trimmed, type: 'document' };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return { url: parsed.toString(), type: 'document' };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function recordRevision(params: {
+  entityType: string;
+  entityId: string | number;
+  action: string;
+  summary: string;
+  snapshot?: Record<string, unknown> | null;
+  actorEmail: string;
+  actorRole: string;
+}): Promise<void> {
+  try {
+    await db.insert(contentRevisions).values({
+      entityType: params.entityType,
+      entityId: String(params.entityId),
+      action: params.action,
+      summary: params.summary,
+      snapshotJson: params.snapshot ?? null,
+      actorEmail: params.actorEmail,
+      actorRole: params.actorRole,
+    });
+  } catch (err) {
+    console.error('Failed to record content revision:', err);
+  }
 }
 
 async function logAudit(
@@ -381,66 +446,78 @@ async function dispatchNewContentNotification(params: {
   }
 }
 
-async function sendWelcomeEmailForUser(user: {
-  id: number;
-  email: string;
-  displayName: string;
-  welcomeEmailSent: boolean;
-}): Promise<{ sent: boolean; alreadySent: boolean }> {
-  if (user.welcomeEmailSent) {
+async function sendWelcomeEmailForUser(
+  user: {
+    id: number;
+    email: string;
+    displayName: string;
+    welcomeEmailSent: boolean;
+  },
+  forceResend = false,
+): Promise<{ sent: boolean; alreadySent: boolean; error?: string }> {
+  if (user.welcomeEmailSent && !forceResend) {
     return { sent: false, alreadySent: true };
   }
   if (!user.email || user.email.endsWith('@orera.local')) {
-    return { sent: false, alreadySent: false };
+    return { sent: false, alreadySent: false, error: 'Endereço de e-mail inválido.' };
   }
 
+  const subject = 'Bem-vindo/a à ORERA — É bom ter-te na nossa rede!';
+
   try {
-    const [marked] = await db
-      .update(users)
-      .set({ welcomeEmailSent: true, updatedAt: new Date() })
-      .where(and(eq(users.id, user.id), eq(users.welcomeEmailSent, false)))
-      .returning({ id: users.id });
+    if (!forceResend) {
+      const [marked] = await db
+        .update(users)
+        .set({ welcomeEmailSent: true, updatedAt: new Date() })
+        .where(and(eq(users.id, user.id), eq(users.welcomeEmailSent, false)))
+        .returning({ id: users.id });
 
-    if (!marked) {
-      return { sent: false, alreadySent: true };
+      if (!marked) {
+        return { sent: false, alreadySent: true };
+      }
+
+      await db.insert(notifications).values({
+        userId: user.id,
+        title: subject,
+        message: `Olá ${user.displayName}, a sua conta foi criada e autenticada com sucesso na plataforma ORERA.`,
+        type: 'sucesso',
+      });
     }
-
-    await db.insert(notifications).values({
-      userId: user.id,
-      title: 'Bem-vinda(o) à Rede ORERA!',
-      message: `Olá ${user.displayName}, a sua conta foi criada e autenticada com sucesso na plataforma ORERA.`,
-      type: 'sucesso',
-    });
 
     const siteBase = (
       process.env['PUBLIC_SITE_URL'] || 'https://oficiofaustinorachide10-sys.github.io/Oreraa'
     ).replace(/\/+$/, '');
+    const logoUrl = `${siteBase}/assets/aistudio/orera-logo-full.png`;
     const resendKey = process.env['RESEND_API_KEY']?.trim();
     const fromEmail =
       process.env['RESEND_FROM_EMAIL']?.trim() || 'ORERA <notificacoes@orera.org>';
 
     const safeName = escapeHtml(user.displayName || 'Membro ORERA');
     const html = `
-      <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #ede9fe; border-radius: 16px; overflow: hidden; background: #ffffff;">
-        <div style="background: linear-gradient(135deg, #4C1D95, #6D28D9); padding: 28px; color: #ffffff;">
-          <p style="margin: 0; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; opacity: 0.9;">ORERA — Associação Rede de Raparigas em Acção</p>
-          <h1 style="margin: 8px 0 0; font-size: 22px; line-height: 1.3;">Bem-vinda(o) à nossa rede!</h1>
+      <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 620px; margin: 0 auto; border: 1px solid #e9d5ff; border-radius: 20px; overflow: hidden; background: #ffffff;">
+        <div style="background: #ffffff; padding: 26px 28px 18px; text-align: center; border-bottom: 1px solid #f3e8ff;">
+          <img src="${escapeHtml(logoUrl)}" alt="ORERA — Associação Rede de Raparigas em Acção" style="height: 64px; width: auto; object-fit: contain; margin-bottom: 10px;" />
+          <p style="margin: 0; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: #6d28d9; font-weight: 700;">ORERA AI · Mensagem Oficial de Boas-Vindas</p>
         </div>
-        <div style="padding: 28px; color: #1c1917;">
+        <div style="background: linear-gradient(135deg, #4C1D95, #6D28D9); padding: 24px 28px; color: #ffffff;">
+          <h1 style="margin: 0; font-size: 22px; line-height: 1.35;">${escapeHtml(subject)}</h1>
+        </div>
+        <div style="padding: 28px; color: #1c1917; background: #ffffff;">
           <p style="margin: 0 0 14px; font-size: 15px;">Olá, <strong>${safeName}</strong>,</p>
-          <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.65; color: #44403c;">
-            É uma alegria receber você na plataforma digital da <strong>ORERA — Associação Rede de Raparigas em Acção</strong>. A sua conta Google foi criada e sincronizada com sucesso.
+          <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.7; color: #44403c;">
+            A sua conta foi criada e autenticada com sucesso na plataforma digital da <strong>ORERA — Associação Rede de Raparigas em Acção</strong>. É uma honra acolher mais uma voz comprometida com a protecção, a dignidade e o empoderamento das raparigas.
           </p>
-          <p style="margin: 0 0 22px; font-size: 14px; line-height: 1.65; color: #44403c;">
-            Já pode personalizar a sua fotografia de perfil, interagir com estrelas e comentários nos projectos, acompanhar eventos comunitários ou submeter a sua candidatura a membro para emissão do Cartão Digital.
+          <p style="margin: 0 0 22px; font-size: 14px; line-height: 1.7; color: #44403c;">
+            Já pode personalizar a sua fotografia de perfil, avaliar publicações com estrelas e comentários, acompanhar os nossos projectos e eventos, e solicitar a sua adesão oficial como membro da rede.
           </p>
-          <a href="${escapeHtml(siteBase)}" style="display: inline-block; background: #5B21B6; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 12px 24px; border-radius: 999px;">
+          <a href="${escapeHtml(siteBase)}" style="display: inline-block; background: #5B21B6; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 12px 26px; border-radius: 999px;">
             Aceder à Plataforma ORERA →
           </a>
-          <p style="margin: 24px 0 0; font-size: 12px; color: #78716c;">
+          <div style="margin-top: 28px; padding-top: 18px; border-top: 1px solid #f5f5f4; font-size: 12px; color: #78716c; line-height: 1.6;">
+            <strong style="color: #4C1D95;">ORERA — Associação Rede de Raparigas em Acção</strong><br />
             Juntas por uma sociedade mais justa e igualitária.<br />
-            Associação Rede de Raparigas em Acção (ORERA)
-          </p>
+            Contacto oficial: associacaoorera.org@gmail.com
+          </div>
         </div>
       </div>
     `;
@@ -455,11 +532,22 @@ async function sendWelcomeEmailForUser(user: {
         body: JSON.stringify({
           from: fromEmail,
           to: [user.email],
-          subject: 'Bem-vinda(o) à ORERA — Rede de Raparigas em Acção!',
+          subject,
           html,
         }),
       });
-      return { sent: response.ok, alreadySent: false };
+      const errText = response.ok ? null : await response.text().catch(() => 'Falha Resend');
+      await db.insert(emailLogs).values({
+        userId: user.id,
+        recipientEmail: user.email,
+        template: 'welcome',
+        subject,
+        status: response.ok ? 'sent' : 'failed',
+        provider: 'resend',
+        errorMessage: errText ? errText.slice(0, 400) : null,
+        sentAt: response.ok ? new Date() : null,
+      });
+      return { sent: response.ok, alreadySent: false, error: errText || undefined };
     }
 
     const serviceRoleKey = process.env['SUPABASE_SERVICE_ROLE_KEY']?.trim();
@@ -481,13 +569,50 @@ async function sendWelcomeEmailForUser(user: {
           displayName: user.displayName,
         }),
       });
-      return { sent: response.ok, alreadySent: false };
+      const errText = response.ok ? null : await response.text().catch(() => 'Falha Edge Function');
+      await db.insert(emailLogs).values({
+        userId: user.id,
+        recipientEmail: user.email,
+        template: 'welcome',
+        subject,
+        status: response.ok ? 'sent' : 'failed',
+        provider: 'edge-function',
+        errorMessage: errText ? errText.slice(0, 400) : null,
+        sentAt: response.ok ? new Date() : null,
+      });
+      return { sent: response.ok, alreadySent: false, error: errText || undefined };
     }
 
-    return { sent: false, alreadySent: false };
+    await db.insert(emailLogs).values({
+      userId: user.id,
+      recipientEmail: user.email,
+      template: 'welcome',
+      subject,
+      status: 'failed',
+      provider: 'unconfigured',
+      errorMessage: 'RESEND_API_KEY não configurada no servidor.',
+    });
+    return {
+      sent: false,
+      alreadySent: false,
+      error: 'Serviço de e-mail (RESEND_API_KEY) não configurado no servidor.',
+    };
   } catch (err) {
     console.error('Failed to send welcome email:', err);
-    return { sent: false, alreadySent: false };
+    const errMsg = err instanceof Error ? err.message : 'Erro desconhecido';
+    await db
+      .insert(emailLogs)
+      .values({
+        userId: user.id,
+        recipientEmail: user.email,
+        template: 'welcome',
+        subject,
+        status: 'failed',
+        provider: 'resend',
+        errorMessage: errMsg.slice(0, 400),
+      })
+      .catch(() => {});
+    return { sent: false, alreadySent: false, error: errMsg };
   }
 }
 
@@ -550,20 +675,18 @@ app.get('/api/public/bootstrap', optionalAuth, async (req: AuthRequest, res) => 
       })
       .from(eventRegistrations)
       .groupBy(eventRegistrations.eventId);
-    const partnerRows = await db
-      .select({
-        id: partners.id,
-        organizationName: partners.organizationName,
-        sector: partners.sector,
-        description: partners.description,
-        logoUrl: partners.logoUrl,
-        website: partners.website,
-        status: partners.status,
-        isDemo: partners.isDemo,
-      })
-      .from(partners)
-      .where(eq(partners.status, 'aprovado'))
-      .orderBy(partners.organizationName);
+    const companyRows = await db
+      .select()
+      .from(supportingCompanies)
+      .where(eq(supportingCompanies.isActive, true))
+      .orderBy(desc(supportingCompanies.createdAt));
+
+    const entityRows = await db
+      .select()
+      .from(responsibleEntities)
+      .where(eq(responsibleEntities.isActive, true))
+      .orderBy(asc(responsibleEntities.displayOrder), asc(responsibleEntities.id));
+
     const allGalleryRows = await db
       .select()
       .from(gallery)
@@ -602,14 +725,13 @@ app.get('/api/public/bootstrap', optionalAuth, async (req: AuthRequest, res) => 
       })
       .from(publicationStars);
 
-    const allCommentCounts = await db
+    const allCommentRows = await db
       .select({
         entityType: publicationComments.entityType,
         entityId: publicationComments.entityId,
-        total: count(),
+        status: publicationComments.status,
       })
-      .from(publicationComments)
-      .groupBy(publicationComments.entityType, publicationComments.entityId);
+      .from(publicationComments);
 
     const viewerId = req.dbUser?.id;
     const engagementBucket = new Map<
@@ -633,7 +755,8 @@ app.get('/api/public/bootstrap', optionalAuth, async (req: AuthRequest, res) => 
       engagementBucket.set(key, cur);
     }
 
-    for (const c of allCommentCounts) {
+    for (const c of allCommentRows) {
+      if (c.status && c.status !== 'ativo') continue;
       const key = `${c.entityType}:${c.entityId}`;
       const cur = engagementBucket.get(key) ?? {
         totalStars: 0,
@@ -641,7 +764,7 @@ app.get('/api/public/bootstrap', optionalAuth, async (req: AuthRequest, res) => 
         commentsCount: 0,
         userRating: null,
       };
-      cur.commentsCount = Number(c.total);
+      cur.commentsCount += 1;
       engagementBucket.set(key, cur);
     }
 
@@ -718,7 +841,10 @@ app.get('/api/public/bootstrap', optionalAuth, async (req: AuthRequest, res) => 
       activities: activityRows,
       news: enrichedNews,
       events: enrichedEvents,
-      partners: partnerRows,
+      partners: [],
+      supportingCompanies: companyRows,
+      responsibleEntities: entityRows,
+      supportConfig: settingsRow?.supportConfigJson ?? null,
       gallery: galleryRows,
       heroSlides: heroSlideRows,
       documents: publicDocs,
@@ -741,7 +867,7 @@ app.get('/api/public/stats', async (_req, res) => {
   }
 });
 
-// Public / Authenticated Publication Comments & Star Ratings (Stars instead of likes)
+// Public / Authenticated Publication Comments & Star Ratings (1..5 stars + persistent comments)
 app.get('/api/publications/:entityType/:entityId/feedback', optionalAuth, async (req: AuthRequest, res) => {
   try {
     await ensureSeeded();
@@ -758,7 +884,7 @@ app.get('/api/publications/:entityType/:entityId/feedback', optionalAuth, async 
     }
 
     const summary = await getPublicationSummary(entityType, entityId, req.dbUser?.id);
-    const comments = await db
+    const allComments = await db
       .select()
       .from(publicationComments)
       .where(
@@ -766,6 +892,7 @@ app.get('/api/publications/:entityType/:entityId/feedback', optionalAuth, async 
       )
       .orderBy(desc(publicationComments.createdAt));
 
+    const comments = allComments.filter((c) => !c.status || c.status === 'ativo');
     res.json({ summary, comments });
   } catch (error) {
     console.error('Load publication feedback error:', error);
@@ -816,7 +943,7 @@ app.post('/api/publications/:entityType/:entityId/like', requireAuth, async (req
         entityType,
         entityId,
         userId: req.dbUser!.id,
-        rating: 1,
+        rating: 5,
       });
       liked = true;
     }
@@ -881,10 +1008,15 @@ app.post('/api/publications/:entityType/:entityId/stars', requireAuth, async (re
     }
     const entityType = entityTypeRaw as PublicationEntityType;
     const entityId = Number(req.params.entityId);
-    const rating = Number(req.body?.rating) || 1;
+    const parsedRating = Math.round(Number(req.body?.rating));
+    const rating = parsedRating >= 1 && parsedRating <= 5 ? parsedRating : 0;
 
     if (!Number.isInteger(entityId) || entityId <= 0) {
       res.status(400).json({ error: 'Publicação inválida.' });
+      return;
+    }
+    if (rating < 1 || rating > 5) {
+      res.status(400).json({ error: 'Indique uma avaliação válida entre 1 e 5 estrelas.' });
       return;
     }
 
@@ -911,7 +1043,7 @@ app.post('/api/publications/:entityType/:entityId/stars', requireAuth, async (re
       });
 
     const summary = await getPublicationSummary(entityType, entityId, req.dbUser!.id);
-    res.json({ summary, message: 'Estrela registada.' });
+    res.json({ summary, message: 'Avaliação por estrelas guardada com sucesso.' });
   } catch (error) {
     console.error('Rate publication error:', error);
     res.status(500).json({ error: 'Erro ao atribuir estrela à publicação.' });
@@ -953,6 +1085,7 @@ app.post('/api/publications/:entityType/:entityId/comments', requireAuth, async 
         authorName: req.dbUser!.displayName,
         authorAvatar: req.dbUser!.avatarUrl,
         content,
+        status: 'ativo',
       })
       .returning();
 
@@ -961,6 +1094,65 @@ app.post('/api/publications/:entityType/:entityId/comments', requireAuth, async 
   } catch (error) {
     console.error('Create publication comment error:', error);
     res.status(500).json({ error: 'Erro ao publicar comentário.' });
+  }
+});
+
+app.patch('/api/publications/comments/:commentId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const commentId = Number(req.params.commentId);
+    const content = sanitizeText(req.body?.content, 1500);
+    if (!Number.isInteger(commentId) || commentId <= 0 || !content || content.length < 2) {
+      res.status(400).json({ error: 'Comentário inválido.' });
+      return;
+    }
+
+    const [comment] = await db
+      .select()
+      .from(publicationComments)
+      .where(eq(publicationComments.id, commentId))
+      .limit(1);
+
+    if (!comment) {
+      res.status(404).json({ error: 'Comentário não encontrado.' });
+      return;
+    }
+
+    const isModerator = EDITORIAL_ROLES.includes(req.dbUser!.role);
+    if (comment.userId !== req.dbUser!.id && !isModerator) {
+      res.status(403).json({ error: 'Sem permissão para editar este comentário.' });
+      return;
+    }
+
+    const prevHistory = Array.isArray(comment.editHistoryJson) ? comment.editHistoryJson : [];
+    const nextHistory = [
+      ...prevHistory,
+      { content: comment.content, editedAt: new Date().toISOString() },
+    ];
+
+    const [updated] = await db
+      .update(publicationComments)
+      .set({
+        content,
+        editedAt: new Date(),
+        editHistoryJson: nextHistory,
+      })
+      .where(eq(publicationComments.id, commentId))
+      .returning();
+
+    await recordRevision({
+      entityType: 'publication_comments',
+      entityId: commentId,
+      action: 'EDITAR_COMENTARIO',
+      summary: `Comentário editado em ${comment.entityType}#${comment.entityId}`,
+      snapshot: { anterior: comment.content, novo: content },
+      actorEmail: req.dbUser!.email,
+      actorRole: req.dbUser!.role,
+    });
+
+    res.json({ comment: updated });
+  } catch (error) {
+    console.error('Edit comment error:', error);
+    res.status(500).json({ error: 'Erro ao editar comentário.' });
   }
 });
 
@@ -989,6 +1181,16 @@ app.delete('/api/publications/comments/:commentId', requireAuth, async (req: Aut
     }
 
     await db.delete(publicationComments).where(eq(publicationComments.id, commentId));
+    await recordRevision({
+      entityType: 'publication_comments',
+      entityId: commentId,
+      action: 'ELIMINAR_COMENTARIO',
+      summary: `Comentário removido de ${comment.entityType}#${comment.entityId}`,
+      snapshot: { content: comment.content, authorName: comment.authorName },
+      actorEmail: req.dbUser!.email,
+      actorRole: req.dbUser!.role,
+    });
+
     const summary = await getPublicationSummary(
       comment.entityType as PublicationEntityType,
       comment.entityId,
@@ -1315,10 +1517,35 @@ app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {
       unreadNotifications: Number(unreadNotifications),
       needsDisplayNameSetup: !user.profileCompleted,
       isReturningUser: Boolean(user.profileCompleted),
+      needsAdminWelcome: user.role === 'superadministrador' && !user.adminWelcomeSeen,
     });
   } catch (error) {
     console.error('Failed to fetch session profile:', error);
     res.status(500).json({ error: 'Erro ao carregar o perfil do utilizador.' });
+  }
+});
+
+app.post('/api/admin/welcome-complete', requireAuth, requireSuperAdmin, async (req: AuthRequest, res) => {
+  try {
+    const [updated] = await db
+      .update(users)
+      .set({ adminWelcomeSeen: true, updatedAt: new Date() })
+      .where(eq(users.id, req.dbUser!.id))
+      .returning();
+
+    await logAudit(
+      req.dbUser!.email,
+      req.dbUser!.role,
+      'SUPERADMIN_BOAS_VINDAS_CONCLUIDAS',
+      'users',
+      req.dbUser!.id,
+      'Primeiro acesso do superadministrador confirmado.',
+    );
+
+    res.json({ ok: true, user: updated });
+  } catch (error) {
+    console.error('Admin welcome complete error:', error);
+    res.status(500).json({ error: 'Erro ao confirmar boas-vindas administrativas.' });
   }
 });
 
@@ -1354,6 +1581,12 @@ app.patch('/api/me/profile', requireAuth, async (req: AuthRequest, res) => {
       req.body?.guardianConsent !== undefined
         ? Boolean(req.body?.guardianConsent)
         : user.guardianConsent;
+    const rawNotifPerm = sanitizeText(req.body?.notificationPermissionStatus, 24);
+    const notificationPermissionStatus = ['granted', 'denied', 'default', 'unsupported'].includes(
+      rawNotifPerm,
+    )
+      ? rawNotifPerm
+      : user.notificationPermissionStatus;
     const prefs = req.body?.notificationPrefs;
     const notificationPrefs =
       prefs && typeof prefs === 'object'
@@ -1377,6 +1610,7 @@ app.patch('/api/me/profile', requireAuth, async (req: AuthRequest, res) => {
         isMinor,
         guardianConsent,
         profileCompleted: true,
+        notificationPermissionStatus,
         notificationPrefs,
         updatedAt: new Date(),
       })
@@ -2333,6 +2567,15 @@ app.post(
         .returning();
 
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'CRIAR_PROJETO', 'projects', created.id, title);
+      await recordRevision({
+        entityType: 'project',
+        entityId: created.id,
+        action: 'CRIAR',
+        summary: `Projecto criado: ${created.title}`,
+        snapshot: { title: created.title, category: created.category, status: created.status },
+        actorEmail: req.dbUser!.email,
+        actorRole: req.dbUser!.role,
+      });
       await dispatchNewContentNotification({
         contentType: 'project',
         id: created.id,
@@ -2374,6 +2617,15 @@ app.patch(
         return;
       }
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'ATUALIZAR_PROJETO', 'projects', id);
+      await recordRevision({
+        entityType: 'project',
+        entityId: id,
+        action: 'ATUALIZAR',
+        summary: `Projecto actualizado: ${updated.title} (${updated.status})`,
+        snapshot: { title: updated.title, status: updated.status },
+        actorEmail: req.dbUser!.email,
+        actorRole: req.dbUser!.role,
+      });
       res.json({ project: updated });
     } catch (error) {
       console.error('Update project error:', error);
@@ -2391,6 +2643,14 @@ app.delete(
       const id = Number(req.params.id);
       await db.delete(projects).where(eq(projects.id, id));
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'ELIMINAR_PROJETO', 'projects', id);
+      await recordRevision({
+        entityType: 'project',
+        entityId: id,
+        action: 'ELIMINAR',
+        summary: `Projecto #${id} eliminado`,
+        actorEmail: req.dbUser!.email,
+        actorRole: req.dbUser!.role,
+      });
       res.json({ ok: true });
     } catch (error) {
       console.error('Delete project error:', error);
@@ -2436,6 +2696,15 @@ app.post(
         .returning();
 
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'PUBLICAR_NOTICIA', 'news', created.id, title);
+      await recordRevision({
+        entityType: 'news',
+        entityId: created.id,
+        action: 'PUBLICAR',
+        summary: `Notícia publicada: ${created.title}`,
+        snapshot: { title: created.title, category: created.category },
+        actorEmail: req.dbUser!.email,
+        actorRole: req.dbUser!.role,
+      });
       await dispatchNewContentNotification({
         contentType: 'news',
         id: created.id,
@@ -2459,6 +2728,14 @@ app.delete(
       const id = Number(req.params.id);
       await db.delete(news).where(eq(news.id, id));
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'ELIMINAR_NOTICIA', 'news', id);
+      await recordRevision({
+        entityType: 'news',
+        entityId: id,
+        action: 'ELIMINAR',
+        summary: `Notícia #${id} eliminada`,
+        actorEmail: req.dbUser!.email,
+        actorRole: req.dbUser!.role,
+      });
       res.json({ ok: true });
     } catch (error) {
       console.error('Delete news error:', error);
@@ -2511,6 +2788,15 @@ app.post(
         summary: created.description,
       });
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'CRIAR_EVENTO', 'events', created.id, title);
+      await recordRevision({
+        entityType: 'event',
+        entityId: created.id,
+        action: 'CRIAR',
+        summary: `Evento criado: ${created.title}`,
+        snapshot: { title: created.title, eventDate: created.eventDate, location: created.location },
+        actorEmail: req.dbUser!.email,
+        actorRole: req.dbUser!.role,
+      });
       res.status(201).json({ event: created });
     } catch (error) {
       console.error('Create event error:', error);
@@ -2571,6 +2857,15 @@ app.patch(
         id,
         updated.title,
       );
+      await recordRevision({
+        entityType: 'event',
+        entityId: id,
+        action: 'ATUALIZAR',
+        summary: `Evento actualizado: ${updated.title} (${updated.status})`,
+        snapshot: { title: updated.title, status: updated.status },
+        actorEmail: req.dbUser!.email,
+        actorRole: req.dbUser!.role,
+      });
       res.json({ event: updated });
     } catch (error) {
       console.error('Update event error:', error);
@@ -2684,6 +2979,113 @@ app.delete(
     } catch (error) {
       console.error('Delete document error:', error);
       res.status(500).json({ error: 'Erro ao eliminar documento.' });
+    }
+  },
+);
+
+app.post(
+  '/api/admin/gallery',
+  requireAuth,
+  requireRole(EDITORIAL_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const title = sanitizeText(req.body?.title, 160);
+      const album = sanitizeText(req.body?.album, 80) || 'Acções Comunitárias';
+      const category = sanitizeText(req.body?.category, 80) || 'Comunidade';
+      const caption = sanitizeText(req.body?.caption, 300) || '';
+      const mediaUrl = sanitizeImageSource(req.body?.mediaUrl);
+      if (!title || !mediaUrl) {
+        res.status(400).json({ error: 'Título e imagem válida são obrigatórios.' });
+        return;
+      }
+      const [created] = await db
+        .insert(gallery)
+        .values({
+          title,
+          album,
+          category,
+          mediaType: 'image',
+          mediaUrl,
+          caption: caption || title,
+          hasConsent: true,
+          isDemo: false,
+        })
+        .returning();
+      await logAudit(req.dbUser!.email, req.dbUser!.role, 'ADICIONAR_GALERIA', 'gallery', created.id, title);
+      res.status(201).json({ item: created });
+    } catch (error) {
+      console.error('Add gallery item error:', error);
+      res.status(500).json({ error: 'Erro ao adicionar fotografia à galeria.' });
+    }
+  },
+);
+
+app.delete(
+  '/api/admin/gallery/:id',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      await db.delete(gallery).where(eq(gallery.id, id));
+      await logAudit(req.dbUser!.email, req.dbUser!.role, 'REMOVER_GALERIA', 'gallery', id);
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Delete gallery item error:', error);
+      res.status(500).json({ error: 'Erro ao remover fotografia da galeria.' });
+    }
+  },
+);
+
+app.post(
+  '/api/admin/activities',
+  requireAuth,
+  requireRole(COORDINATION_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const title = sanitizeText(req.body?.title, 180);
+      const description = sanitizeText(req.body?.description, 2000);
+      const activityDate = sanitizeText(req.body?.activityDate, 30) || new Date().toISOString().slice(0, 10);
+      const location = sanitizeText(req.body?.location, 140) || 'Sede ORERA';
+      const participantsCount = Number(req.body?.participantsCount) || 0;
+      const status = sanitizeText(req.body?.status, 40) || 'Realizada';
+      if (!title || !description) {
+        res.status(400).json({ error: 'Título e descrição da actividade são obrigatórios.' });
+        return;
+      }
+      const [created] = await db
+        .insert(activities)
+        .values({
+          title,
+          description,
+          activityDate,
+          location,
+          participantsCount,
+          status,
+        })
+        .returning();
+      await logAudit(req.dbUser!.email, req.dbUser!.role, 'CRIAR_ACTIVIDADE', 'activities', created.id, title);
+      res.status(201).json({ activity: created });
+    } catch (error) {
+      console.error('Create activity error:', error);
+      res.status(500).json({ error: 'Erro ao registar actividade.' });
+    }
+  },
+);
+
+app.delete(
+  '/api/admin/activities/:id',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      await db.delete(activities).where(eq(activities.id, id));
+      await logAudit(req.dbUser!.email, req.dbUser!.role, 'REMOVER_ACTIVIDADE', 'activities', id);
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Delete activity error:', error);
+      res.status(500).json({ error: 'Erro ao remover actividade.' });
     }
   },
 );
@@ -2953,10 +3355,33 @@ app.put(
             body.socialLinksJson && typeof body.socialLinksJson === 'object'
               ? body.socialLinksJson
               : current.socialLinksJson,
+          supportConfigJson:
+            body.supportConfigJson && typeof body.supportConfigJson === 'object'
+              ? {
+                  title: sanitizeText(body.supportConfigJson.title, 120) || 'Apoiar a ORERA',
+                  subtitle: sanitizeText(body.supportConfigJson.subtitle, 400),
+                  institutionalText: sanitizeText(body.supportConfigJson.institutionalText, 1200),
+                  materialText: sanitizeText(body.supportConfigJson.materialText, 1200),
+                  technicalText: sanitizeText(body.supportConfigJson.technicalText, 1200),
+                  volunteerEnabled: Boolean(body.supportConfigJson.volunteerEnabled),
+                  volunteerText: sanitizeText(body.supportConfigJson.volunteerText, 1200),
+                  contactNote: sanitizeText(body.supportConfigJson.contactNote, 600),
+                }
+              : current.supportConfigJson,
           updatedAt: new Date(),
         })
         .where(eq(organizationSettings.id, current.id))
         .returning();
+
+      await recordRevision({
+        entityType: 'organization_settings',
+        entityId: current.id,
+        action: 'ATUALIZAR_CONFIGURACOES',
+        summary: 'Configurações institucionais actualizadas',
+        snapshot: { name: updated.name, email: updated.email },
+        actorEmail: req.dbUser!.email,
+        actorRole: req.dbUser!.role,
+      });
 
       await logAudit(
         req.dbUser!.email,
@@ -2970,6 +3395,1190 @@ app.put(
     } catch (error) {
       console.error('Update settings error:', error);
       res.status(500).json({ error: 'Erro ao guardar configurações institucionais.' });
+    }
+  },
+);
+
+// ============================================================================
+// SUPPORTING COMPANIES & RESPONSIBLE ENTITIES (ADMIN CRUD)
+// ============================================================================
+
+app.get(
+  '/api/admin/supporting-companies',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (_req: AuthRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(supportingCompanies)
+        .orderBy(desc(supportingCompanies.createdAt));
+      res.json({ companies: rows });
+    } catch (error) {
+      console.error('Supporting companies list error:', error);
+      res.status(500).json({ error: 'Erro ao carregar empresas apoiantes.' });
+    }
+  },
+);
+
+app.post(
+  '/api/admin/supporting-companies',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const name = sanitizeText(req.body?.name, 160);
+      const description = sanitizeText(req.body?.description, 1500);
+      const supportType = sanitizeText(req.body?.supportType, 80) || 'Apoio Institucional';
+      const website = sanitizeText(req.body?.website, 240) || null;
+      const logoUrl = req.body?.logoUrl ? sanitizeImageSource(req.body.logoUrl) : null;
+      const isActive = req.body?.isActive !== false;
+
+      if (!name || !description) {
+        res.status(400).json({ error: 'Nome da empresa e descrição do apoio são obrigatórios.' });
+        return;
+      }
+
+      const [created] = await db
+        .insert(supportingCompanies)
+        .values({
+          name,
+          description,
+          supportType,
+          website,
+          logoUrl,
+          isActive,
+          createdBy: req.dbUser!.id,
+        })
+        .returning();
+
+      await logAudit(
+        req.dbUser!.email,
+        req.dbUser!.role,
+        'CRIAR_EMPRESA_APOIANTE',
+        'supporting_companies',
+        created.id,
+        name,
+      );
+      res.status(201).json({ company: created });
+    } catch (error) {
+      console.error('Create supporting company error:', error);
+      res.status(500).json({ error: 'Erro ao registar empresa apoiante.' });
+    }
+  },
+);
+
+app.patch(
+  '/api/admin/supporting-companies/:id',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      const updates: Partial<typeof supportingCompanies.$inferInsert> = { updatedAt: new Date() };
+      if (req.body?.name !== undefined) updates.name = sanitizeText(req.body.name, 160);
+      if (req.body?.description !== undefined) updates.description = sanitizeText(req.body.description, 1500);
+      if (req.body?.supportType !== undefined) updates.supportType = sanitizeText(req.body.supportType, 80);
+      if (req.body?.website !== undefined) updates.website = sanitizeText(req.body.website, 240) || null;
+      if (req.body?.logoUrl !== undefined) {
+        updates.logoUrl = req.body.logoUrl ? sanitizeImageSource(req.body.logoUrl) : null;
+      }
+      if (req.body?.isActive !== undefined) updates.isActive = Boolean(req.body.isActive);
+
+      const [updated] = await db
+        .update(supportingCompanies)
+        .set(updates)
+        .where(eq(supportingCompanies.id, id))
+        .returning();
+
+      if (!updated) {
+        res.status(404).json({ error: 'Empresa apoiante não encontrada.' });
+        return;
+      }
+      await logAudit(
+        req.dbUser!.email,
+        req.dbUser!.role,
+        'ATUALIZAR_EMPRESA_APOIANTE',
+        'supporting_companies',
+        id,
+      );
+      res.json({ company: updated });
+    } catch (error) {
+      console.error('Update supporting company error:', error);
+      res.status(500).json({ error: 'Erro ao actualizar empresa apoiante.' });
+    }
+  },
+);
+
+app.delete(
+  '/api/admin/supporting-companies/:id',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      await db.delete(supportingCompanies).where(eq(supportingCompanies.id, id));
+      await logAudit(
+        req.dbUser!.email,
+        req.dbUser!.role,
+        'ELIMINAR_EMPRESA_APOIANTE',
+        'supporting_companies',
+        id,
+      );
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Delete supporting company error:', error);
+      res.status(500).json({ error: 'Erro ao remover empresa apoiante.' });
+    }
+  },
+);
+
+app.get(
+  '/api/admin/responsible-entities',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (_req: AuthRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(responsibleEntities)
+        .orderBy(asc(responsibleEntities.displayOrder), asc(responsibleEntities.id));
+      res.json({ entities: rows });
+    } catch (error) {
+      console.error('Responsible entities list error:', error);
+      res.status(500).json({ error: 'Erro ao carregar entidades responsáveis.' });
+    }
+  },
+);
+
+app.post(
+  '/api/admin/responsible-entities',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const fullName = sanitizeText(req.body?.fullName, 140);
+      const roleTitle = sanitizeText(req.body?.roleTitle, 140);
+      const biography = sanitizeText(req.body?.biography, 3000);
+      const responsibilityArea = sanitizeText(req.body?.responsibilityArea, 140);
+      const displayOrder = Number(req.body?.displayOrder) || 0;
+      const photoUrl = req.body?.photoUrl ? sanitizeImageSource(req.body.photoUrl) : null;
+      const isActive = req.body?.isActive !== false;
+
+      if (!fullName || !roleTitle || !biography || !responsibilityArea) {
+        res.status(400).json({ error: 'Nome completo, cargo, área de responsabilidade e biografia são obrigatórios.' });
+        return;
+      }
+
+      const [created] = await db
+        .insert(responsibleEntities)
+        .values({
+          fullName,
+          roleTitle,
+          biography,
+          responsibilityArea,
+          displayOrder,
+          photoUrl,
+          isActive,
+        })
+        .returning();
+
+      await logAudit(
+        req.dbUser!.email,
+        req.dbUser!.role,
+        'CRIAR_ENTIDADE_RESPONSAVEL',
+        'responsible_entities',
+        created.id,
+        fullName,
+      );
+      res.status(201).json({ entity: created });
+    } catch (error) {
+      console.error('Create responsible entity error:', error);
+      res.status(500).json({ error: 'Erro ao registar entidade responsável.' });
+    }
+  },
+);
+
+app.patch(
+  '/api/admin/responsible-entities/:id',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      const updates: Partial<typeof responsibleEntities.$inferInsert> = { updatedAt: new Date() };
+      if (req.body?.fullName !== undefined) updates.fullName = sanitizeText(req.body.fullName, 140);
+      if (req.body?.roleTitle !== undefined) updates.roleTitle = sanitizeText(req.body.roleTitle, 140);
+      if (req.body?.biography !== undefined) updates.biography = sanitizeText(req.body.biography, 3000);
+      if (req.body?.responsibilityArea !== undefined) {
+        updates.responsibilityArea = sanitizeText(req.body.responsibilityArea, 140);
+      }
+      if (req.body?.displayOrder !== undefined) updates.displayOrder = Number(req.body.displayOrder) || 0;
+      if (req.body?.photoUrl !== undefined) {
+        updates.photoUrl = req.body.photoUrl ? sanitizeImageSource(req.body.photoUrl) : null;
+      }
+      if (req.body?.isActive !== undefined) updates.isActive = Boolean(req.body.isActive);
+
+      const [updated] = await db
+        .update(responsibleEntities)
+        .set(updates)
+        .where(eq(responsibleEntities.id, id))
+        .returning();
+
+      if (!updated) {
+        res.status(404).json({ error: 'Entidade responsável não encontrada.' });
+        return;
+      }
+      await logAudit(
+        req.dbUser!.email,
+        req.dbUser!.role,
+        'ATUALIZAR_ENTIDADE_RESPONSAVEL',
+        'responsible_entities',
+        id,
+      );
+      res.json({ entity: updated });
+    } catch (error) {
+      console.error('Update responsible entity error:', error);
+      res.status(500).json({ error: 'Erro ao actualizar entidade responsável.' });
+    }
+  },
+);
+
+app.delete(
+  '/api/admin/responsible-entities/:id',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      await db.delete(responsibleEntities).where(eq(responsibleEntities.id, id));
+      await logAudit(
+        req.dbUser!.email,
+        req.dbUser!.role,
+        'ELIMINAR_ENTIDADE_RESPONSAVEL',
+        'responsible_entities',
+        id,
+      );
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Delete responsible entity error:', error);
+      res.status(500).json({ error: 'Erro ao remover entidade responsável.' });
+    }
+  },
+);
+
+// ============================================================================
+// MONITORING, EMAIL LOGS & ORERA AI (ADMIN EXCLUSIVE)
+// ============================================================================
+
+app.get(
+  '/api/admin/monitoring',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (_req: AuthRequest, res) => {
+    try {
+      const [allUsers, allNews, allProjects, allEvents, allComments, allStars, allViews, revisions, logs] =
+        await Promise.all([
+          db
+            .select({
+              id: users.id,
+              displayName: users.displayName,
+              email: users.email,
+              role: users.role,
+              profileCompleted: users.profileCompleted,
+              notificationPermissionStatus: users.notificationPermissionStatus,
+              welcomeEmailSent: users.welcomeEmailSent,
+              chatRestrictedUntil: users.chatRestrictedUntil,
+              createdAt: users.createdAt,
+            })
+            .from(users)
+            .orderBy(desc(users.createdAt)),
+          db.select().from(news).orderBy(desc(news.createdAt)),
+          db.select().from(projects).orderBy(desc(projects.createdAt)),
+          db.select().from(events).orderBy(desc(events.createdAt)),
+          db.select().from(publicationComments).orderBy(desc(publicationComments.createdAt)).limit(150),
+          db.select().from(publicationStars).orderBy(desc(publicationStars.updatedAt)).limit(250),
+          db.select().from(publicationViews),
+          db.select().from(contentRevisions).orderBy(desc(contentRevisions.createdAt)).limit(150),
+          db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(150),
+        ]);
+
+      const userById = new Map(allUsers.map((u) => [u.id, u]));
+      const enrichedStars = allStars.map((s) => ({
+        ...s,
+        userName: userById.get(s.userId)?.displayName || `Utilizador #${s.userId}`,
+        userEmail: userById.get(s.userId)?.email || '',
+      }));
+
+      res.json({
+        users: allUsers,
+        publications: {
+          news: allNews,
+          projects: allProjects,
+          events: allEvents,
+          views: allViews,
+        },
+        comments: allComments,
+        stars: enrichedStars,
+        revisions,
+        auditLogs: logs,
+      });
+    } catch (error) {
+      console.error('Admin monitoring error:', error);
+      res.status(500).json({ error: 'Erro ao carregar Centro de Monitorização.' });
+    }
+  },
+);
+
+app.get(
+  '/api/admin/emails',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (_req: AuthRequest, res) => {
+    try {
+      const logs = await db
+        .select()
+        .from(emailLogs)
+        .orderBy(desc(emailLogs.createdAt))
+        .limit(150);
+      res.json({ logs });
+    } catch (error) {
+      console.error('Admin email logs error:', error);
+      res.status(500).json({ error: 'Erro ao carregar histórico de e-mails automáticos.' });
+    }
+  },
+);
+
+app.post(
+  '/api/admin/emails/:id/resend',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const logId = Number(req.params.id);
+      const [logRow] = await db.select().from(emailLogs).where(eq(emailLogs.id, logId)).limit(1);
+      if (!logRow) {
+        res.status(404).json({ error: 'Registo de e-mail não encontrado.' });
+        return;
+      }
+
+      let userRecord = null;
+      if (logRow.userId) {
+        const [u] = await db.select().from(users).where(eq(users.id, logRow.userId)).limit(1);
+        userRecord = u ?? null;
+      }
+      if (!userRecord) {
+        const [u] = await db
+          .select()
+          .from(users)
+          .where(eq(users.email, logRow.recipientEmail))
+          .limit(1);
+        userRecord = u ?? null;
+      }
+
+      const targetUser = userRecord ?? {
+        id: 0,
+        email: logRow.recipientEmail,
+        displayName: logRow.recipientEmail.split('@')[0],
+        welcomeEmailSent: false,
+      };
+
+      const result = await sendWelcomeEmailForUser(targetUser, true);
+      await logAudit(
+        req.dbUser!.email,
+        req.dbUser!.role,
+        'REENVIAR_EMAIL_BOAS_VINDAS',
+        'email_logs',
+        logId,
+        `${logRow.recipientEmail} -> ${result.sent ? 'enviado' : 'falhou'}`,
+      );
+      res.json(result);
+    } catch (error) {
+      console.error('Resend welcome email error:', error);
+      res.status(500).json({ error: 'Erro ao reenviar e-mail.' });
+    }
+  },
+);
+
+async function buildAdminAiSnapshot() {
+  const [
+    [{ value: totalUsers }],
+    [{ value: totalMembers }],
+    [{ value: pendingCandidatesCount }],
+    [{ value: openSosCount }],
+    [{ value: totalNews }],
+    [{ value: totalProjects }],
+    [{ value: totalEvents }],
+    [{ value: totalComments }],
+    [{ value: totalStars }],
+    recentAuditLogs,
+    recentEmailFailures,
+    openModerationCases,
+  ] = await Promise.all([
+    db.select({ value: count() }).from(users),
+    db.select({ value: count() }).from(memberships).where(eq(memberships.status, 'aprovado')),
+    db.select({ value: count() }).from(memberships).where(eq(memberships.status, 'pendente')),
+    db
+      .select({ value: count() })
+      .from(supportRequests)
+      .where(
+        or(
+          eq(supportRequests.status, 'Novo'),
+          eq(supportRequests.status, 'Em Contacto'),
+          eq(supportRequests.status, 'Em Acompanhamento'),
+        ),
+      ),
+    db.select({ value: count() }).from(news),
+    db.select({ value: count() }).from(projects),
+    db.select({ value: count() }).from(events),
+    db.select({ value: count() }).from(publicationComments),
+    db.select({ value: count() }).from(publicationStars),
+    db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(15),
+    db
+      .select()
+      .from(emailLogs)
+      .where(eq(emailLogs.status, 'failed'))
+      .orderBy(desc(emailLogs.createdAt))
+      .limit(10),
+    db.select().from(moderationCases).orderBy(desc(moderationCases.createdAt)).limit(15),
+  ]);
+
+  return {
+    kpis: {
+      totalUsers: Number(totalUsers),
+      totalMembers: Number(totalMembers),
+      pendingCandidatesCount: Number(pendingCandidatesCount),
+      openSosCount: Number(openSosCount),
+      totalNews: Number(totalNews),
+      totalProjects: Number(totalProjects),
+      totalEvents: Number(totalEvents),
+      totalComments: Number(totalComments),
+      totalStars: Number(totalStars),
+    },
+    pendingCandidatesCount: Number(pendingCandidatesCount),
+    openSosCount: Number(openSosCount),
+    recentAuditLogs: recentAuditLogs.map((l) => ({
+      actorEmail: l.actorEmail,
+      actorRole: l.actorRole,
+      action: l.action,
+      entityType: l.entityType,
+      details: l.details,
+      createdAt: new Date(l.createdAt).toISOString(),
+    })),
+    recentEmailFailures: recentEmailFailures.map((e) => ({
+      recipientEmail: e.recipientEmail,
+      status: e.status,
+      errorMessage: e.errorMessage,
+      createdAt: new Date(e.createdAt).toISOString(),
+    })),
+    openModerationCases: openModerationCases.map((m) => ({
+      id: m.id,
+      aiStatus: m.aiStatus,
+      aiRiskScore: m.aiRiskScore,
+      aiAnalysis: m.aiAnalysis,
+      appealText: m.appealText,
+      appealStatus: m.appealStatus,
+    })),
+  };
+}
+
+app.get(
+  '/api/admin/ai/insights',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (_req: AuthRequest, res) => {
+    try {
+      const [snapshot, aiLogs] = await Promise.all([
+        buildAdminAiSnapshot(),
+        db.select().from(aiAuditLogs).orderBy(desc(aiAuditLogs.createdAt)).limit(40),
+      ]);
+      res.json({ snapshot, aiLogs });
+    } catch (error) {
+      console.error('Admin AI insights error:', error);
+      res.status(500).json({ error: 'Erro ao carregar painel ORERA AI.' });
+    }
+  },
+);
+
+app.post(
+  '/api/admin/ai/chat',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const prompt = sanitizeText(req.body?.prompt, 2000);
+      const modeRaw = sanitizeText(req.body?.mode, 30);
+      const mode = ['assistant', 'insights', 'alerts', 'report'].includes(modeRaw)
+        ? (modeRaw as 'assistant' | 'insights' | 'alerts' | 'report')
+        : 'assistant';
+
+      if (!prompt) {
+        res.status(400).json({ error: 'Escreva uma instrução ou pergunta para a ORERA AI.' });
+        return;
+      }
+
+      const contextSnapshot = await buildAdminAiSnapshot();
+      const result = await askOreraAdminAssistant({ prompt, mode, contextSnapshot });
+
+      await db.insert(aiAuditLogs).values({
+        actorEmail: req.dbUser!.email,
+        mode,
+        prompt,
+        responseSummary: result.answer.slice(0, 2000),
+        justification: result.justification,
+      });
+
+      await logAudit(
+        req.dbUser!.email,
+        req.dbUser!.role,
+        'CONSULTA_ORERA_AI',
+        'ai_audit_logs',
+        undefined,
+        `Modo: ${mode}`,
+      );
+
+      res.json({ ...result, snapshot: contextSnapshot });
+    } catch (error) {
+      console.error('Admin AI chat error:', error);
+      const msg = error instanceof Error ? error.message : 'Erro ao consultar ORERA AI.';
+      res.status(500).json({ error: msg });
+    }
+  },
+);
+
+// ============================================================================
+// COMUNIDADE ORERA — PRIVATE GROUP CHAT & INTELLIGENT MODERATION
+// ============================================================================
+
+app.get(
+  '/api/community/groups',
+  requireAuth,
+  requireRole(MEMBER_CAPABLE_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      await ensureSeeded();
+      const user = req.dbUser!;
+      const allGroups = await db.select().from(chatGroups).orderBy(asc(chatGroups.id));
+      const allGroupMembers = await db.select().from(chatGroupMembers);
+      const allMessages = await db.select().from(chatMessages).orderBy(desc(chatMessages.createdAt));
+
+      const isAdmin = ADMIN_ROLES.includes(user.role);
+      const myMemberGroupIds = new Set(
+        allGroupMembers.filter((m) => m.userId === user.id).map((m) => m.groupId),
+      );
+
+      // Ensure approved members automatically participate in the primary Rede Geral group
+      const primaryGroup = allGroups[0];
+      if (primaryGroup && !myMemberGroupIds.has(primaryGroup.id)) {
+        await db.insert(chatGroupMembers).values({
+          groupId: primaryGroup.id,
+          userId: user.id,
+          groupRole: isAdmin ? 'admin' : 'membro',
+        });
+        myMemberGroupIds.add(primaryGroup.id);
+      }
+
+      const visibleGroups = isAdmin
+        ? allGroups
+        : allGroups.filter((g) => !g.isPrivate || myMemberGroupIds.has(g.id));
+
+      const myModerationCases = await db
+        .select()
+        .from(moderationCases)
+        .where(eq(moderationCases.targetUserId, user.id))
+        .orderBy(desc(moderationCases.createdAt))
+        .limit(10);
+
+      res.json({
+        groups: visibleGroups.map((g) => {
+          const membersCount = allGroupMembers.filter((m) => m.groupId === g.id).length;
+          const groupMsgs = allMessages.filter((m) => m.groupId === g.id && !m.isHidden);
+          const last = groupMsgs[0] ?? null;
+          return {
+            ...g,
+            memberCount: membersCount,
+            lastMessage: last ? last.content.slice(0, 90) : null,
+            lastMessageAt: last ? new Date(last.createdAt).toISOString() : null,
+          };
+        }),
+        moderationCases: myModerationCases,
+      });
+    } catch (error) {
+      console.error('Community groups fetch error:', error);
+      res.status(500).json({ error: 'Erro ao carregar grupos da comunidade.' });
+    }
+  },
+);
+
+app.post(
+  '/api/community/groups',
+  requireAuth,
+  requireRole(MEMBER_CAPABLE_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const name = sanitizeText(req.body?.name, 100);
+      const description = sanitizeText(req.body?.description, 300);
+      if (!name || name.length < 3) {
+        res.status(400).json({ error: 'Indique um nome válido para o grupo.' });
+        return;
+      }
+
+      const [created] = await db
+        .insert(chatGroups)
+        .values({
+          name,
+          description,
+          isPrivate: true,
+          createdBy: req.dbUser!.id,
+        })
+        .returning();
+
+      await db.insert(chatGroupMembers).values({
+        groupId: created.id,
+        userId: req.dbUser!.id,
+        groupRole: 'admin',
+      });
+
+      res.status(201).json({ group: created });
+    } catch (error) {
+      console.error('Create chat group error:', error);
+      res.status(500).json({ error: 'Erro ao criar grupo.' });
+    }
+  },
+);
+
+app.get(
+  '/api/community/groups/:id/members',
+  requireAuth,
+  requireRole(MEMBER_CAPABLE_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const groupId = Number(req.params.id);
+      const rows = await db
+        .select({
+          id: chatGroupMembers.id,
+          groupId: chatGroupMembers.groupId,
+          userId: chatGroupMembers.userId,
+          groupRole: chatGroupMembers.groupRole,
+          joinedAt: chatGroupMembers.joinedAt,
+          displayName: users.displayName,
+          avatarUrl: users.avatarUrl,
+          role: users.role,
+        })
+        .from(chatGroupMembers)
+        .innerJoin(users, eq(chatGroupMembers.userId, users.id))
+        .where(eq(chatGroupMembers.groupId, groupId));
+
+      const approvedUsers = await db
+        .select({
+          id: users.id,
+          displayName: users.displayName,
+          role: users.role,
+          avatarUrl: users.avatarUrl,
+        })
+        .from(users);
+
+      res.json({
+        members: rows,
+        availableMembers: approvedUsers.filter((u) => MEMBER_CAPABLE_ROLES.includes(u.role)),
+      });
+    } catch (error) {
+      console.error('Group members error:', error);
+      res.status(500).json({ error: 'Erro ao carregar participantes do grupo.' });
+    }
+  },
+);
+
+app.post(
+  '/api/community/groups/:id/members',
+  requireAuth,
+  requireRole(MEMBER_CAPABLE_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const groupId = Number(req.params.id);
+      const targetUserId = Number(req.body?.userId);
+      const groupRole = req.body?.groupRole === 'admin' ? 'admin' : 'membro';
+
+      const [requesterMembership] = await db
+        .select()
+        .from(chatGroupMembers)
+        .where(and(eq(chatGroupMembers.groupId, groupId), eq(chatGroupMembers.userId, req.dbUser!.id)))
+        .limit(1);
+
+      const isSystemAdmin = ADMIN_ROLES.includes(req.dbUser!.role);
+      if (!isSystemAdmin && requesterMembership?.groupRole !== 'admin') {
+        res.status(403).json({ error: 'Apenas administradores do grupo podem gerir participantes.' });
+        return;
+      }
+
+      const [targetUser] = await db.select().from(users).where(eq(users.id, targetUserId)).limit(1);
+      if (!targetUser || !MEMBER_CAPABLE_ROLES.includes(targetUser.role)) {
+        res.status(400).json({ error: 'Apenas membros aprovados podem participar nos grupos privados.' });
+        return;
+      }
+
+      const existing = await db
+        .select()
+        .from(chatGroupMembers)
+        .where(and(eq(chatGroupMembers.groupId, groupId), eq(chatGroupMembers.userId, targetUserId)))
+        .limit(1);
+
+      if (existing.length > 0) {
+        const [updated] = await db
+          .update(chatGroupMembers)
+          .set({ groupRole })
+          .where(eq(chatGroupMembers.id, existing[0].id))
+          .returning();
+        res.json({ member: updated });
+        return;
+      }
+
+      const [created] = await db
+        .insert(chatGroupMembers)
+        .values({ groupId, userId: targetUserId, groupRole })
+        .returning();
+      res.status(201).json({ member: created });
+    } catch (error) {
+      console.error('Add group member error:', error);
+      res.status(500).json({ error: 'Erro ao adicionar participante ao grupo.' });
+    }
+  },
+);
+
+app.get(
+  '/api/community/groups/:id/messages',
+  requireAuth,
+  requireRole(MEMBER_CAPABLE_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const groupId = Number(req.params.id);
+      const isAdmin = ADMIN_ROLES.includes(req.dbUser!.role);
+      const [membership] = await db
+        .select()
+        .from(chatGroupMembers)
+        .where(and(eq(chatGroupMembers.groupId, groupId), eq(chatGroupMembers.userId, req.dbUser!.id)))
+        .limit(1);
+
+      if (!membership && !isAdmin) {
+        res.status(403).json({ error: 'Não tem acesso a este grupo privado.' });
+        return;
+      }
+
+      const rows = await db
+        .select({
+          id: chatMessages.id,
+          groupId: chatMessages.groupId,
+          senderId: chatMessages.senderId,
+          replyToId: chatMessages.replyToId,
+          content: chatMessages.content,
+          attachmentUrl: chatMessages.attachmentUrl,
+          attachmentType: chatMessages.attachmentType,
+          attachmentName: chatMessages.attachmentName,
+          moderationStatus: chatMessages.moderationStatus,
+          moderationReason: chatMessages.moderationReason,
+          isHidden: chatMessages.isHidden,
+          createdAt: chatMessages.createdAt,
+          senderName: users.displayName,
+          senderAvatar: users.avatarUrl,
+          senderRole: users.role,
+        })
+        .from(chatMessages)
+        .innerJoin(users, eq(chatMessages.senderId, users.id))
+        .where(eq(chatMessages.groupId, groupId))
+        .orderBy(asc(chatMessages.createdAt));
+
+      const visibleRows = isAdmin ? rows : rows.filter((r) => !r.isHidden);
+      const byId = new Map(visibleRows.map((r) => [r.id, r]));
+
+      res.json({
+        messages: visibleRows.map((r) => {
+          const parent = r.replyToId ? byId.get(r.replyToId) : null;
+          return {
+            ...r,
+            replyToPreview: parent
+              ? { senderName: parent.senderName, content: parent.content.slice(0, 90) }
+              : null,
+          };
+        }),
+      });
+    } catch (error) {
+      console.error('Load group messages error:', error);
+      res.status(500).json({ error: 'Erro ao carregar mensagens do grupo.' });
+    }
+  },
+);
+
+app.post(
+  '/api/community/groups/:id/messages',
+  requireAuth,
+  requireRole(MEMBER_CAPABLE_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const user = req.dbUser!;
+      if (user.chatRestrictedUntil && new Date(user.chatRestrictedUntil).getTime() > Date.now()) {
+        res.status(403).json({
+          error: `A participação no chat encontra-se temporariamente restrita até ${new Date(user.chatRestrictedUntil).toLocaleDateString('pt-PT')}. Motivo: ${user.chatSuspendedReason || 'Decisão de moderação'}.`,
+        });
+        return;
+      }
+
+      const groupId = Number(req.params.id);
+      const isAdmin = ADMIN_ROLES.includes(user.role);
+      const [membership] = await db
+        .select()
+        .from(chatGroupMembers)
+        .where(and(eq(chatGroupMembers.groupId, groupId), eq(chatGroupMembers.userId, user.id)))
+        .limit(1);
+
+      if (!membership && !isAdmin) {
+        res.status(403).json({ error: 'Adira ao grupo antes de enviar mensagens.' });
+        return;
+      }
+
+      const content = sanitizeText(req.body?.content, 3000);
+      const replyToId = req.body?.replyToId ? Number(req.body.replyToId) : null;
+      const parsedAttachment = req.body?.attachmentUrl
+        ? sanitizeAttachmentSource(req.body.attachmentUrl)
+        : null;
+      const attachmentName = sanitizeText(req.body?.attachmentName, 140) || null;
+
+      if (!content && !parsedAttachment) {
+        res.status(400).json({ error: 'Escreva uma mensagem ou anexe uma imagem/documento válido.' });
+        return;
+      }
+
+      const recentMsgs = await db
+        .select({ content: chatMessages.content })
+        .from(chatMessages)
+        .where(eq(chatMessages.groupId, groupId))
+        .orderBy(desc(chatMessages.createdAt))
+        .limit(6);
+
+      let moderationStatus = 'Normal';
+      let moderationReason: string | null = null;
+
+      const textToCheck = content || attachmentName || '';
+      const checkResult = shouldRunContextualModeration(textToCheck)
+        ? await analyzeChatModerationContext({
+            content: textToCheck,
+            recentMessages: recentMsgs.map((m) => m.content).reverse(),
+          })
+        : null;
+
+      if (checkResult && checkResult.status !== 'Normal' && !checkResult.isSosOrHelp) {
+        moderationStatus = checkResult.status;
+        moderationReason = checkResult.reason;
+      }
+
+      const [created] = await db
+        .insert(chatMessages)
+        .values({
+          groupId,
+          senderId: user.id,
+          replyToId,
+          content: content || (attachmentName ? `[Anexo: ${attachmentName}]` : '[Anexo]'),
+          attachmentUrl: parsedAttachment?.url ?? null,
+          attachmentType: parsedAttachment?.type ?? null,
+          attachmentName,
+          moderationStatus,
+          moderationReason,
+          isHidden: false,
+        })
+        .returning();
+
+      if (moderationStatus !== 'Normal' && checkResult) {
+        await db.insert(moderationCases).values({
+          targetUserId: user.id,
+          messageId: created.id,
+          aiStatus: moderationStatus,
+          aiRiskScore: checkResult.riskScore,
+          aiAnalysis: `${checkResult.reason} — Recomendação: ${checkResult.recommendedAction}`,
+        });
+      }
+
+      res.status(201).json({
+        message: {
+          ...created,
+          senderName: user.displayName,
+          senderAvatar: user.avatarUrl,
+          senderRole: user.role,
+        },
+      });
+    } catch (error) {
+      console.error('Send group message error:', error);
+      res.status(500).json({ error: 'Erro ao enviar mensagem.' });
+    }
+  },
+);
+
+app.post(
+  '/api/community/messages/:id/report',
+  requireAuth,
+  requireRole(MEMBER_CAPABLE_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const messageId = Number(req.params.id);
+      const reason = sanitizeText(req.body?.reason, 600);
+      if (!reason) {
+        res.status(400).json({ error: 'Indique o motivo da denúncia.' });
+        return;
+      }
+
+      const [msg] = await db
+        .select()
+        .from(chatMessages)
+        .where(eq(chatMessages.id, messageId))
+        .limit(1);
+      if (!msg) {
+        res.status(404).json({ error: 'Mensagem não encontrada.' });
+        return;
+      }
+
+      await db.insert(chatReports).values({
+        messageId,
+        groupId: msg.groupId,
+        reporterId: req.dbUser!.id,
+        reason,
+        status: 'Denunciado',
+      });
+
+      const recentMsgs = await db
+        .select({ content: chatMessages.content })
+        .from(chatMessages)
+        .where(eq(chatMessages.groupId, msg.groupId))
+        .orderBy(desc(chatMessages.createdAt))
+        .limit(6);
+
+      const aiReview = await analyzeChatModerationContext({
+        content: msg.content,
+        recentMessages: recentMsgs.map((m) => m.content).reverse(),
+        reporterReason: reason,
+      });
+
+      const nextStatus = aiReview.isSosOrHelp ? 'Em revisão' : aiReview.status === 'Normal' ? 'Denunciado' : aiReview.status;
+
+      await db
+        .update(chatMessages)
+        .set({ moderationStatus: nextStatus, moderationReason: aiReview.reason })
+        .where(eq(chatMessages.id, messageId));
+
+      await db.insert(moderationCases).values({
+        targetUserId: msg.senderId,
+        messageId,
+        aiStatus: nextStatus,
+        aiRiskScore: aiReview.riskScore,
+        aiAnalysis: `${aiReview.reason} — Recomendação: ${aiReview.recommendedAction}`,
+      });
+
+      res.status(201).json({
+        ok: true,
+        message: 'Denúncia registada e encaminhada para análise contextual e revisão humana.',
+      });
+    } catch (error) {
+      console.error('Report message error:', error);
+      res.status(500).json({ error: 'Erro ao registar denúncia.' });
+    }
+  },
+);
+
+app.post(
+  '/api/community/moderation/:caseId/appeal',
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    try {
+      const caseId = Number(req.params.caseId);
+      const appealText = sanitizeText(req.body?.appealText, 1500);
+      if (!appealText || appealText.length < 5) {
+        res.status(400).json({ error: 'Descreva a sua explicação para o recurso.' });
+        return;
+      }
+
+      const [existing] = await db
+        .select()
+        .from(moderationCases)
+        .where(eq(moderationCases.id, caseId))
+        .limit(1);
+
+      if (!existing || existing.targetUserId !== req.dbUser!.id) {
+        res.status(404).json({ error: 'Caso de moderação não encontrado.' });
+        return;
+      }
+
+      const [updated] = await db
+        .update(moderationCases)
+        .set({
+          appealText,
+          appealStatus: 'pendente',
+          aiStatus: 'Em revisão',
+          updatedAt: new Date(),
+        })
+        .where(eq(moderationCases.id, caseId))
+        .returning();
+
+      res.json({ moderationCase: updated, message: 'Recurso submetido para análise humana.' });
+    } catch (error) {
+      console.error('Appeal moderation error:', error);
+      res.status(500).json({ error: 'Erro ao submeter recurso.' });
+    }
+  },
+);
+
+app.get(
+  '/api/admin/moderation',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (_req: AuthRequest, res) => {
+    try {
+      const [cases, reports, msgs, allUsers, groups] = await Promise.all([
+        db.select().from(moderationCases).orderBy(desc(moderationCases.createdAt)),
+        db.select().from(chatReports).orderBy(desc(chatReports.createdAt)),
+        db.select().from(chatMessages).orderBy(desc(chatMessages.createdAt)).limit(200),
+        db.select().from(users),
+        db.select().from(chatGroups),
+      ]);
+
+      const userById = new Map(allUsers.map((u) => [u.id, u]));
+      const msgById = new Map(msgs.map((m) => [m.id, m]));
+
+      res.json({
+        cases: cases.map((c) => ({
+          ...c,
+          targetUserName: userById.get(c.targetUserId)?.displayName || `Utilizador #${c.targetUserId}`,
+          targetUserEmail: userById.get(c.targetUserId)?.email || '',
+          messageContent: c.messageId ? msgById.get(c.messageId)?.content || null : null,
+        })),
+        reports: reports.map((r) => ({
+          ...r,
+          messageContent: msgById.get(r.messageId)?.content || '',
+          reporterName: userById.get(r.reporterId)?.displayName || `Utilizador #${r.reporterId}`,
+        })),
+        groups,
+        recentMessages: msgs.map((m) => ({
+          ...m,
+          senderName: userById.get(m.senderId)?.displayName || `Utilizador #${m.senderId}`,
+        })),
+      });
+    } catch (error) {
+      console.error('Admin moderation fetch error:', error);
+      res.status(500).json({ error: 'Erro ao carregar moderação comunitária.' });
+    }
+  },
+);
+
+app.patch(
+  '/api/admin/moderation/:caseId/decide',
+  requireAuth,
+  requireRole(ADMIN_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const caseId = Number(req.params.caseId);
+      const actionTaken = sanitizeText(req.body?.actionTaken, 60);
+      const humanDecision = sanitizeText(req.body?.humanDecision, 1000);
+      const restrictDays = Number(req.body?.restrictDays) || 3;
+
+      const allowedActions = [
+        'arquivar_normal',
+        'aviso_educativo',
+        'ocultar_mensagem',
+        'restringir_chat',
+        'suspender_membro',
+      ];
+      if (!allowedActions.includes(actionTaken)) {
+        res.status(400).json({ error: 'Acção de moderação inválida.' });
+        return;
+      }
+
+      const [modCase] = await db
+        .select()
+        .from(moderationCases)
+        .where(eq(moderationCases.id, caseId))
+        .limit(1);
+
+      if (!modCase) {
+        res.status(404).json({ error: 'Caso de moderação não encontrado.' });
+        return;
+      }
+
+      const nextStatus = actionTaken === 'arquivar_normal' ? 'Resolvido' : 'Violação confirmada';
+
+      if (actionTaken === 'ocultar_mensagem' && modCase.messageId) {
+        await db
+          .update(chatMessages)
+          .set({ isHidden: true, moderationStatus: 'Violação confirmada' })
+          .where(eq(chatMessages.id, modCase.messageId));
+      } else if (modCase.messageId && actionTaken === 'arquivar_normal') {
+        await db
+          .update(chatMessages)
+          .set({ moderationStatus: 'Resolvido' })
+          .where(eq(chatMessages.id, modCase.messageId));
+      }
+
+      if (actionTaken === 'restringir_chat') {
+        const until = new Date(Date.now() + Math.max(1, restrictDays) * 24 * 60 * 60 * 1000);
+        await db
+          .update(users)
+          .set({
+            chatRestrictedUntil: until,
+            chatSuspendedReason: humanDecision || 'Restrição temporária de participação no chat.',
+            updatedAt: new Date(),
+          })
+          .where(eq(users.id, modCase.targetUserId));
+      }
+
+      if (actionTaken === 'suspender_membro') {
+        await db
+          .update(memberships)
+          .set({ status: 'suspenso', updatedAt: new Date() })
+          .where(eq(memberships.userId, modCase.targetUserId));
+        await db
+          .update(users)
+          .set({
+            chatSuspendedReason: humanDecision || 'Conta de membro suspensa na ORERA.',
+            updatedAt: new Date(),
+          })
+          .where(eq(users.id, modCase.targetUserId));
+      }
+
+      await db.insert(notifications).values({
+        userId: modCase.targetUserId,
+        title:
+          actionTaken === 'arquivar_normal'
+            ? 'Revisão de Moderação Concluída'
+            : 'Orientação da Moderação ORERA',
+        message:
+          humanDecision ||
+          (actionTaken === 'arquivar_normal'
+            ? 'A equipa de moderação concluiu a análise e manteve o registo sem penalização.'
+            : 'Por favor, observe as regras de respeito mútuo e convivência na Comunidade ORERA. Pode apresentar recurso na área de conversas.'),
+        type: actionTaken === 'arquivar_normal' ? 'info' : 'alerta',
+      });
+
+      const [updated] = await db
+        .update(moderationCases)
+        .set({
+          aiStatus: nextStatus,
+          humanDecision: humanDecision || actionTaken,
+          actionTaken,
+          appealStatus: modCase.appealText ? 'analisado' : modCase.appealStatus,
+          reviewedBy: req.dbUser!.id,
+          updatedAt: new Date(),
+        })
+        .where(eq(moderationCases.id, caseId))
+        .returning();
+
+      await logAudit(
+        req.dbUser!.email,
+        req.dbUser!.role,
+        `MODERACAO_${actionTaken.toUpperCase()}`,
+        'moderation_cases',
+        caseId,
+        humanDecision,
+      );
+
+      res.json({ moderationCase: updated });
+    } catch (error) {
+      console.error('Decide moderation error:', error);
+      res.status(500).json({ error: 'Erro ao registar decisão de moderação.' });
     }
   },
 );
@@ -3023,10 +4632,10 @@ app.get(
         const list = await db.select().from(events);
         headers = ['Evento', 'Categoria', 'Data', 'Hora', 'Local', 'Estado'];
         rows = list.map((e) => [e.title, e.category, e.eventDate, e.eventTime, e.location, e.status]);
-      } else if (type === 'partners') {
-        const list = await db.select().from(partners);
-        headers = ['Organização', 'Sector', 'Email', 'Estado'];
-        rows = list.map((p) => [p.organizationName, p.sector, p.contactEmail, p.status]);
+      } else if (type === 'companies') {
+        const list = await db.select().from(supportingCompanies);
+        headers = ['Empresa', 'Tipo de Apoio', 'Website', 'Estado'];
+        rows = list.map((c) => [c.name, c.supportType, c.website ?? '', c.isActive ? 'Activo' : 'Inactivo']);
       }
 
       const escapeCsv = (val: string) => `"${String(val ?? '').replace(/"/g, '""')}"`;
@@ -3045,6 +4654,65 @@ app.get(
     }
   },
 );
+
+async function injectDynamicOpenGraph(html: string, req: express.Request): Promise<string> {
+  try {
+    const pubRaw = typeof req.query.pub === 'string' ? req.query.pub.trim() : '';
+    const match = pubRaw.match(/^(news|project|event)-(\d+)$/);
+    if (!match) return html;
+
+    await ensureSeeded();
+    const kind = match[1] as PublicationEntityType;
+    const id = Number(match[2]);
+    let ogTitle = 'ORERA — Associação Rede de Raparigas em Acção';
+    let ogDescription =
+      'Plataforma digital da ORERA: protecção, apoio rápido contra violência, projectos e liderança feminina.';
+    let ogImage = 'assets/aistudio/orera-logo-full.png';
+
+    if (kind === 'news') {
+      const [item] = await db.select().from(news).where(eq(news.id, id)).limit(1);
+      if (!item || item.status !== 'Publicado') return html;
+      ogTitle = `${item.title} | ORERA`;
+      ogDescription = item.excerpt;
+      if (item.coverImage && !item.coverImage.startsWith('data:')) ogImage = item.coverImage;
+    } else if (kind === 'project') {
+      const [item] = await db.select().from(projects).where(eq(projects.id, id)).limit(1);
+      if (!item) return html;
+      ogTitle = `${item.title} | Projectos ORERA`;
+      ogDescription = item.description.slice(0, 220);
+      if (item.imageUrl && !item.imageUrl.startsWith('data:')) ogImage = item.imageUrl;
+    } else if (kind === 'event') {
+      const [item] = await db.select().from(events).where(eq(events.id, id)).limit(1);
+      if (!item || item.status !== 'Publicado') return html;
+      ogTitle = `${item.title} | Eventos ORERA`;
+      ogDescription = `${item.eventDate} · ${item.location} — ${item.description.slice(0, 180)}`;
+      if (item.imageUrl && !item.imageUrl.startsWith('data:')) ogImage = item.imageUrl;
+    }
+
+    const baseSite = `${req.protocol}://${req.get('host')}`;
+    const resolvedImg = /^https?:\/\//i.test(ogImage)
+      ? ogImage
+      : `${baseSite}/${ogImage.replace(/^\/+/, '')}`;
+    const resolvedUrl = `${baseSite}/?pub=${pubRaw}`;
+
+    return html
+      .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtml(ogTitle)}</title>`)
+      .replace(
+        /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+        `<meta property="og:title" content="${escapeHtml(ogTitle)}" />`,
+      )
+      .replace(
+        /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+        `<meta property="og:description" content="${escapeHtml(ogDescription)}" />`,
+      )
+      .replace(
+        /<\/head>/i,
+        `  <meta property="og:image" content="${escapeHtml(resolvedImg)}" />\n  <meta property="og:url" content="${escapeHtml(resolvedUrl)}" />\n  <meta property="og:type" content="article" />\n  </head>`,
+      );
+  } catch {
+    return html;
+  }
+}
 
 async function startServer() {
   await ensureDatabaseReady();
@@ -3070,15 +4738,33 @@ async function startServer() {
         hmr: process.env['DISABLE_HMR'] !== 'true',
         watch: process.env['DISABLE_HMR'] === 'true' ? null : {},
       },
-      appType: 'spa',
+      appType: 'custom',
     });
     app.use(vite.middlewares);
+    app.use('*', async (req, res, next) => {
+      if (req.originalUrl.startsWith('/api/')) {
+        next();
+        return;
+      }
+      try {
+        const rawHtml = await fs.readFile(path.resolve(process.cwd(), 'index.html'), 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        const withOg = await injectDynamicOpenGraph(transformed, req);
+        res.status(200).set({ 'Content-Type': 'text/html' }).end(withOg);
+      } catch (err) {
+        vite.ssrFixStacktrace(err as Error);
+        next(err);
+      }
+    });
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
+    app.use('/Oreraa', express.static(distPath));
     app.use('/Orera', express.static(distPath));
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    app.get('*', async (req, res) => {
+      const rawHtml = await fs.readFile(path.join(distPath, 'index.html'), 'utf-8');
+      const withOg = await injectDynamicOpenGraph(rawHtml, req);
+      res.status(200).set({ 'Content-Type': 'text/html' }).send(withOg);
     });
   }
 

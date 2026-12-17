@@ -23,6 +23,7 @@ export interface SupabaseProfileRecord {
   role: string;
   profile_completed: boolean;
   email_notifications: boolean;
+  notification_permission_status?: string;
   created_at?: string;
 }
 
@@ -260,7 +261,12 @@ export async function saveSupabaseDisplayName(
 
 export async function saveSupabaseProfileDetails(
   authUser: SupabaseUser,
-  updates: { displayName?: string; avatarUrl?: string | null; phone?: string | null },
+  updates: {
+    displayName?: string;
+    avatarUrl?: string | null;
+    phone?: string | null;
+    notificationPermissionStatus?: string;
+  },
 ): Promise<SupabaseProfileRecord> {
   const email = (authUser.email || '').trim().toLowerCase();
   const ownerAdmin = isOwnerAdminEmail(email);
@@ -288,6 +294,8 @@ export async function saveSupabaseProfileDetails(
     role: resolvedRole,
     profile_completed: true,
     email_notifications: existingLocal?.email_notifications ?? true,
+    notification_permission_status:
+      updates.notificationPermissionStatus ?? existingLocal?.notification_permission_status,
   };
 
   const sb = getSupabaseClient() ?? (await ensureSupabaseClient());

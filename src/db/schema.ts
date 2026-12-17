@@ -25,6 +25,10 @@ export const users = pgTable('users', {
   guardianConsent: boolean('guardian_consent').notNull().default(false),
   profileCompleted: boolean('profile_completed').notNull().default(false),
   welcomeEmailSent: boolean('welcome_email_sent').notNull().default(false),
+  adminWelcomeSeen: boolean('admin_welcome_seen').notNull().default(false),
+  notificationPermissionStatus: text('notification_permission_status').notNull().default('default'),
+  chatRestrictedUntil: timestamp('chat_restricted_until'),
+  chatSuspendedReason: text('chat_suspended_reason'),
   notificationPrefs: jsonb('notification_prefs').$type<{
     emailAlerts: boolean;
     eventAlerts: boolean;
@@ -329,6 +333,16 @@ export const organizationSettings = pgTable('organization_settings', {
     instagram?: string;
     linkedin?: string;
   }>().notNull(),
+  supportConfigJson: jsonb('support_config_json').$type<{
+    title: string;
+    subtitle: string;
+    institutionalText: string;
+    materialText: string;
+    technicalText: string;
+    volunteerEnabled: boolean;
+    volunteerText: string;
+    contactNote: string;
+  }>(),
   footerNote: text('footer_note').notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
@@ -343,6 +357,11 @@ export const publicationComments = pgTable('publication_comments', {
   authorName: text('author_name').notNull(),
   authorAvatar: text('author_avatar'),
   content: text('content').notNull(),
+  status: text('status').notNull().default('ativo'),
+  editedAt: timestamp('edited_at'),
+  editHistoryJson: jsonb('edit_history_json').$type<
+    Array<{ content: string; editedAt: string }>
+  >(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -384,4 +403,140 @@ export const publicationViews = pgTable(
     ),
   ],
 );
+
+export const supportingCompanies = pgTable('supporting_companies', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull(),
+  logoUrl: text('logo_url'),
+  description: text('description').notNull(),
+  website: text('website'),
+  supportType: text('support_type').notNull().default('Apoio Institucional'),
+  isActive: boolean('is_active').notNull().default(true),
+  createdBy: integer('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const responsibleEntities = pgTable('responsible_entities', {
+  id: serial('id').primaryKey(),
+  photoUrl: text('photo_url'),
+  fullName: text('full_name').notNull(),
+  roleTitle: text('role_title').notNull(),
+  biography: text('biography').notNull(),
+  responsibilityArea: text('responsibility_area').notNull(),
+  displayOrder: integer('display_order').notNull().default(0),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const contentRevisions = pgTable('content_revisions', {
+  id: serial('id').primaryKey(),
+  entityType: text('entity_type').notNull(),
+  entityId: text('entity_id').notNull(),
+  action: text('action').notNull(),
+  summary: text('summary').notNull(),
+  snapshotJson: jsonb('snapshot_json').$type<Record<string, unknown>>(),
+  actorEmail: text('actor_email').notNull(),
+  actorRole: text('actor_role').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const chatGroups = pgTable('chat_groups', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull(),
+  description: text('description').notNull().default(''),
+  isPrivate: boolean('is_private').notNull().default(true),
+  createdBy: integer('created_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const chatGroupMembers = pgTable('chat_group_members', {
+  id: serial('id').primaryKey(),
+  groupId: integer('group_id')
+    .references(() => chatGroups.id, { onDelete: 'cascade' })
+    .notNull(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  groupRole: text('group_role').notNull().default('membro'),
+  joinedAt: timestamp('joined_at').defaultNow().notNull(),
+});
+
+export const chatMessages = pgTable('chat_messages', {
+  id: serial('id').primaryKey(),
+  groupId: integer('group_id')
+    .references(() => chatGroups.id, { onDelete: 'cascade' })
+    .notNull(),
+  senderId: integer('sender_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  replyToId: integer('reply_to_id'),
+  content: text('content').notNull(),
+  attachmentUrl: text('attachment_url'),
+  attachmentType: text('attachment_type'),
+  attachmentName: text('attachment_name'),
+  moderationStatus: text('moderation_status').notNull().default('Normal'),
+  moderationReason: text('moderation_reason'),
+  isHidden: boolean('is_hidden').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const chatReports = pgTable('chat_reports', {
+  id: serial('id').primaryKey(),
+  messageId: integer('message_id')
+    .references(() => chatMessages.id, { onDelete: 'cascade' })
+    .notNull(),
+  groupId: integer('group_id')
+    .references(() => chatGroups.id, { onDelete: 'cascade' })
+    .notNull(),
+  reporterId: integer('reporter_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  reason: text('reason').notNull(),
+  status: text('status').notNull().default('Denunciado'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const moderationCases = pgTable('moderation_cases', {
+  id: serial('id').primaryKey(),
+  targetUserId: integer('target_user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  messageId: integer('message_id').references(() => chatMessages.id, { onDelete: 'set null' }),
+  commentId: integer('comment_id').references(() => publicationComments.id, { onDelete: 'set null' }),
+  aiStatus: text('ai_status').notNull().default('Em revisão'),
+  aiRiskScore: integer('ai_risk_score').notNull().default(0),
+  aiAnalysis: text('ai_analysis').notNull(),
+  humanDecision: text('human_decision'),
+  actionTaken: text('action_taken'),
+  appealText: text('appeal_text'),
+  appealStatus: text('appeal_status'),
+  reviewedBy: integer('reviewed_by').references(() => users.id, { onDelete: 'set null' }),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const emailLogs = pgTable('email_logs', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+  recipientEmail: text('recipient_email').notNull(),
+  template: text('template').notNull().default('welcome'),
+  subject: text('subject').notNull(),
+  status: text('status').notNull().default('pending'),
+  provider: text('provider').notNull().default('resend'),
+  errorMessage: text('error_message'),
+  sentAt: timestamp('sent_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const aiAuditLogs = pgTable('ai_audit_logs', {
+  id: serial('id').primaryKey(),
+  actorEmail: text('actor_email').notNull(),
+  mode: text('mode').notNull().default('assistant'),
+  prompt: text('prompt').notNull(),
+  responseSummary: text('response_summary').notNull(),
+  justification: text('justification'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
 

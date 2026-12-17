@@ -15,12 +15,13 @@ import {
   fetchSupabaseActiveMembersCount,
   fetchSupabaseMemberBundle,
   isOwnerAdminEmail,
-  saveSupabaseDisplayName,
+  saveSupabaseProfileDetails,
   sendSupabaseWelcomeEmail,
   subscribeActiveMembersRealtime,
   subscribeGlobalEngagementRealtime,
   syncSupabaseProfile,
 } from './lib/supabaseData';
+import { AdminWelcomeScreen } from './components/AdminWelcomeScreen';
 import { AdminWorkspace } from './components/AdminWorkspace';
 import { AuthModal } from './components/AuthModal';
 import { CardVerifyView } from './components/CardVerifyView';
@@ -28,7 +29,6 @@ import { Footer } from './components/Footer';
 import { Header, type PublicPage, type WorkspaceArea } from './components/Header';
 import { MemberWorkspace } from './components/MemberWorkspace';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { PartnerWorkspace } from './components/PartnerWorkspace';
 import { ProfileOnboardingModal } from './components/ProfileOnboardingModal';
 import { PublicPortal } from './components/PublicPortal';
 import { SOSModal } from './components/SOSModal';
@@ -70,6 +70,7 @@ export default function App() {
   const [session, setSession] = useState<SessionData | null>(null);
   const [authUser, setAuthUser] = useState<SupabaseUser | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [adminWelcomeDismissed, setAdminWelcomeDismissed] = useState(false);
   const [welcomeBanner, setWelcomeBanner] = useState<{
     title: string;
     subtitle: string;
@@ -293,8 +294,16 @@ export default function App() {
                   avatarUrl: resolvedAvatar || backendSession.user.avatarUrl,
                   role: resolvedRole,
                   profileCompleted: resolvedProfileCompleted,
+                  adminWelcomeSeen: backendSession.user.adminWelcomeSeen,
+                  notificationPermissionStatus:
+                    backendSession.user.notificationPermissionStatus ??
+                    sbOutcome.profile.notification_permission_status,
                 },
                 needsDisplayNameSetup: !resolvedProfileCompleted,
+                needsAdminWelcome:
+                  resolvedRole === 'superadministrador' &&
+                  Boolean(backendSession.needsAdminWelcome) &&
+                  !backendSession.user.adminWelcomeSeen,
                 isReturningUser: resolvedProfileCompleted,
               }
             : {
@@ -313,6 +322,9 @@ export default function App() {
                   isMinor: false,
                   guardianConsent: false,
                   profileCompleted: resolvedProfileCompleted,
+                  adminWelcomeSeen: false,
+                  notificationPermissionStatus:
+                    sbOutcome.profile.notification_permission_status,
                   notificationPrefs: {
                     emailAlerts: sbOutcome.profile.email_notifications ?? true,
                     eventAlerts: true,
@@ -325,6 +337,7 @@ export default function App() {
                 partner: null,
                 unreadNotifications: 0,
                 needsDisplayNameSetup: !resolvedProfileCompleted,
+                needsAdminWelcome: false,
                 isReturningUser: resolvedProfileCompleted,
               };
 
@@ -367,15 +380,24 @@ export default function App() {
     await syncAuthenticatedSession();
   }, [syncAuthenticatedSession]);
 
-  const handleCompleteOnboarding = async (chosenName: string) => {
+  const handleCompleteOnboarding = async (
+    chosenName: string,
+    notificationPermissionStatus: 'granted' | 'denied' | 'default' | 'unsupported',
+  ) => {
     if (!authUser) return;
-    const saved = await saveSupabaseDisplayName(authUser, chosenName);
+    const saved = await saveSupabaseProfileDetails(authUser, {
+      displayName: chosenName,
+      notificationPermissionStatus,
+    });
 
     let expressWelcomed = false;
     try {
       await authFetch('./api/me/profile', {
         method: 'PATCH',
-        body: JSON.stringify({ displayName: saved.display_name }),
+        body: JSON.stringify({
+          displayName: saved.display_name,
+          notificationPermissionStatus,
+        }),
       });
       const emailRes = await authFetch('./api/auth/welcome-email', {
         method: 'POST',
@@ -398,6 +420,7 @@ export default function App() {
               displayName: saved.display_name,
               avatarUrl: saved.avatar_url || prev.user.avatarUrl,
               profileCompleted: true,
+              notificationPermissionStatus,
             },
             needsDisplayNameSetup: false,
             isReturningUser: false,
@@ -409,10 +432,30 @@ export default function App() {
     setOnboardingOpen(false);
     showWelcomeToast(
       `Bem-vinda(o) à ORERA, ${saved.display_name}!`,
-      'O seu perfil foi criado e sincronizado. Já pode dar estrelas e comentar publicações.',
+      'O seu perfil foi criado e sincronizado. Já pode avaliar publicações, comentar e partilhar.',
       saved.avatar_url,
     );
     await refreshActiveMembersCount();
+  };
+
+  const handleStartSuperAdminMonitoring = async () => {
+    try {
+      await authFetch('./api/admin/welcome-complete', { method: 'POST' });
+    } catch {
+      // Continue cleanly even if offline
+    }
+    setAdminWelcomeDismissed(true);
+    setSession((prev) =>
+      prev
+        ? {
+            ...prev,
+            needsAdminWelcome: false,
+            user: { ...prev.user, adminWelcomeSeen: true },
+          }
+        : prev,
+    );
+    setActiveArea('admin');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   useEffect(() => {
@@ -420,7 +463,22 @@ export default function App() {
   }, [fetchPublicBootstrap]);
 
   useEffect(() => {
-    const checkHash = () => {
+    const checkHashAndQuery = () => {
+      const url = new URL(window.location.href);
+      const pubParam = url.searchParams.get('pub');
+      if (pubParam) {
+        const pubMatch = pubParam.match(/^(project|news|event)-(\d+)$/);
+        if (pubMatch) {
+          const entityType = pubMatch[1] as PublicationEntityType;
+          const entityId = Number(pubMatch[2]);
+          if (Number.isFinite(entityId)) {
+            setActiveArea('public');
+            setDeepLinkTarget({ entityType, entityId });
+            return;
+          }
+        }
+      }
+
       const hash = window.location.hash;
       if (hash.startsWith('#verificar/')) {
         setVerifyToken(hash.replace('#verificar/', '').trim());
@@ -436,9 +494,9 @@ export default function App() {
         }
       }
     };
-    checkHash();
-    window.addEventListener('hashchange', checkHash);
-    return () => window.removeEventListener('hashchange', checkHash);
+    checkHashAndQuery();
+    window.addEventListener('hashchange', checkHashAndQuery);
+    return () => window.removeEventListener('hashchange', checkHashAndQuery);
   }, []);
 
   useEffect(() => {
@@ -528,9 +586,14 @@ export default function App() {
         items.push({ kind: 'Evento', title: ev.title, page: 'events' });
       }
     }
-    for (const pt of publicData.partners) {
-      if (pt.organizationName.toLowerCase().includes(q) || pt.sector.toLowerCase().includes(q)) {
-        items.push({ kind: 'Parceiro', title: pt.organizationName, page: 'partners' });
+    for (const co of publicData.supportingCompanies ?? []) {
+      if (co.name.toLowerCase().includes(q) || co.supportType.toLowerCase().includes(q)) {
+        items.push({ kind: 'Empresa Apoiante', title: co.name, page: 'companies' });
+      }
+    }
+    for (const ent of publicData.responsibleEntities ?? []) {
+      if (ent.fullName.toLowerCase().includes(q) || ent.roleTitle.toLowerCase().includes(q)) {
+        items.push({ kind: 'Entidade Responsável', title: ent.fullName, page: 'about' });
       }
     }
     return items.slice(0, 8);
@@ -666,14 +729,6 @@ export default function App() {
           />
         )}
 
-        {activeArea === 'partner' && session && (
-          <PartnerWorkspace
-            session={session}
-            onSelectArea={setActiveArea}
-            onOpenAuth={() => setAuthOpen(true)}
-          />
-        )}
-
         {activeArea === 'admin' && session && (
           <AdminWorkspace
             session={session}
@@ -710,6 +765,17 @@ export default function App() {
         onSaveDisplayName={handleCompleteOnboarding}
       />
 
+      <AdminWelcomeScreen
+        isOpen={
+          !onboardingOpen &&
+          !adminWelcomeDismissed &&
+          Boolean(session?.needsAdminWelcome && session.user.role === 'superadministrador')
+        }
+        adminName={session?.user.displayName ?? 'Superadministrador'}
+        adminEmail={session?.user.email ?? ''}
+        onStartMonitoring={handleStartSuperAdminMonitoring}
+      />
+
       {searchOpen && (
         <div
           className="fixed inset-0 z-50 flex items-start justify-center bg-[#1E103C]/60 p-4 pt-24"
@@ -725,7 +791,7 @@ export default function App() {
                 autoFocus
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Pesquisar projectos, notícias, eventos ou parceiros..."
+                placeholder="Pesquisar projectos, notícias, eventos ou empresas..."
                 className="flex-1 text-sm text-stone-900 outline-none"
               />
               <button
