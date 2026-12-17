@@ -26,11 +26,17 @@ import type {
 
 interface CommunityChatProps {
   session: SessionData;
+  initialGroupId?: number | null;
+  onClearInitialGroup?: () => void;
 }
 
-export const CommunityChat: React.FC<CommunityChatProps> = ({ session }) => {
+export const CommunityChat: React.FC<CommunityChatProps> = ({
+  session,
+  initialGroupId = null,
+  onClearInitialGroup,
+}) => {
   const [groups, setGroups] = useState<ChatGroupItem[]>([]);
-  const [activeGroupId, setActiveGroupId] = useState<number | null>(null);
+  const [activeGroupId, setActiveGroupId] = useState<number | null>(initialGroupId);
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [members, setMembers] = useState<ChatGroupMemberItem[]>([]);
   const [availableMembers, setAvailableMembers] = useState<
@@ -63,6 +69,13 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({ session }) => {
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
+  useEffect(() => {
+    if (initialGroupId) {
+      setActiveGroupId(initialGroupId);
+      onClearInitialGroup?.();
+    }
+  }, [initialGroupId, onClearInitialGroup]);
+
   const loadGroups = useCallback(async () => {
     try {
       const res = await authFetch('./api/community/groups');
@@ -75,6 +88,7 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({ session }) => {
         setGroups(list);
         setModerationCases(json.moderationCases ?? []);
         setActiveGroupId((prev) => {
+          if (initialGroupId && list.some((g) => g.id === initialGroupId)) return initialGroupId;
           if (prev && list.some((g) => g.id === prev)) return prev;
           return list[0]?.id ?? null;
         });
@@ -82,7 +96,7 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({ session }) => {
     } finally {
       setLoadingGroups(false);
     }
-  }, []);
+  }, [initialGroupId]);
 
   const loadMessages = useCallback(async (groupId: number) => {
     setLoadingMsgs(true);

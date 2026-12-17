@@ -54,7 +54,10 @@ interface PublicPortalProps {
   data: PublicBootstrapData;
   activePage: PublicPage;
   session: SessionData | null;
-  deepLinkTarget?: { entityType: PublicationEntityType; entityId: number } | null;
+  deepLinkTarget?: {
+    entityType: PublicationEntityType | 'activity' | 'announcement';
+    entityId: number;
+  } | null;
   onClearDeepLink?: () => void;
   onNavigate: (page: PublicPage) => void;
   onOpenSOS: () => void;
@@ -447,6 +450,16 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
       onNavigate('events');
       if (found) openEventModal(found);
       onClearDeepLink?.();
+    } else if (entityType === 'activity') {
+      onNavigate('home');
+      setFeedCategory('activity');
+      onClearDeepLink?.();
+      window.scrollTo({ top: 450, behavior: 'smooth' });
+    } else if (entityType === 'announcement') {
+      onNavigate('home');
+      setFeedCategory('all');
+      onClearDeepLink?.();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   }, [
     data.events,
@@ -962,10 +975,10 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                       </h3>
                       <button
                         type="button"
-                        onClick={onOpenAuth}
+                        onClick={session ? onOpenProfile : onOpenAuth}
                         className="mt-4 inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-xs font-bold text-[#4C1D95] shadow hover:bg-purple-50 transition-colors"
                       >
-                        <span>Juntar-me à ORERA</span>
+                        <span>{session ? 'Abrir Meu Perfil' : 'Juntar-me à ORERA'}</span>
                         <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     </div>
@@ -2237,6 +2250,74 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                     </a>
                   )}
                 </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ===================================================================== */}
+      {/* RESPONSIBLE ENTITIES PAGE ("ENTIDADES RESPONSÁVEIS")                  */}
+      {/* ===================================================================== */}
+      {activePage === 'entities' && (
+        <section className="mx-auto max-w-[1380px] px-4 py-12 sm:px-6 lg:px-8 space-y-8">
+          <div className="border-b border-purple-100 pb-6">
+            <h1 className="font-serif text-3xl font-bold text-[#2E1065]">
+              Entidades Responsáveis da ORERA
+            </h1>
+            <p className="mt-2 max-w-2xl text-sm text-stone-600">
+              Coordenação, liderança institucional e responsáveis pelas diferentes áreas de
+              actuação da ORERA — Associação Rede de Raparigas em Acção.
+            </p>
+          </div>
+
+          {(data.responsibleEntities ?? []).length === 0 ? (
+            <div className="rounded-2xl border border-purple-100 bg-[#FAF7FF]/60 p-10 text-center space-y-2">
+              <Users className="mx-auto h-10 w-10 text-[#5B21B6]/50" aria-hidden="true" />
+              <p className="text-sm text-stone-600">
+                Ainda não existem entidades responsáveis publicadas pela administração.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
+              {(data.responsibleEntities ?? []).map((ent) => (
+                <button
+                  key={ent.id}
+                  type="button"
+                  onClick={() => setSelectedEntity(ent)}
+                  className="text-left rounded-2xl border border-purple-100 bg-white p-6 hover:border-[#7C3AED] transition-colors shadow-xs"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <div className="h-14 w-14 overflow-hidden rounded-full border border-purple-200 bg-purple-100 flex items-center justify-center shrink-0">
+                      {ent.photoUrl ? (
+                        <img
+                          src={resolveAssetUrl(ent.photoUrl)}
+                          alt={ent.fullName}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <User className="h-6 w-6 text-[#5B21B6]" aria-hidden="true" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#5B21B6] truncate">{ent.roleTitle}</p>
+                      <h2 className="text-base font-bold text-[#2E1065] truncate">
+                        {ent.fullName}
+                      </h2>
+                      {ent.responsibilityArea && (
+                        <p className="text-[11px] text-stone-500 truncate">
+                          {ent.responsibilityArea}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <p className="mt-4 text-sm leading-relaxed text-stone-600 line-clamp-3">
+                    {ent.biography}
+                  </p>
+                  <span className="mt-3 inline-block text-xs font-bold text-[#4C1D95] hover:underline">
+                    Ver biografia completa →
+                  </span>
+                </button>
               ))}
             </div>
           )}

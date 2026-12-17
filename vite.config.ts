@@ -31,12 +31,14 @@ export default defineConfig(() => {
           name: 'ORERA — Associação Rede de Raparigas em Acção',
           short_name: 'ORERA',
           description:
-            'Plataforma institucional, canal de socorro e gestão comunitária da ORERA.',
+            'Aplicação oficial da ORERA — protecção, participação comunitária, eventos, notícias e apoio.',
           theme_color: '#4C1D95',
-          background_color: '#FBF9F5',
+          background_color: '#FFFFFF',
           display: 'standalone',
+          orientation: 'portrait-primary',
           start_url: base,
           scope: base,
+          categories: ['social', 'lifestyle', 'education'],
           icons: [
             {
               src: 'pwa-192x192.png',
@@ -59,8 +61,9 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          navigateFallbackDenylist: [/^\/api\//, /\/auth\/callback/],
+          importScripts: ['sw-notifications.js'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],
+          navigateFallbackDenylist: [/^\/api\//, /\/auth\/callback/, /^\/downloads\//],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

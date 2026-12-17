@@ -6,7 +6,7 @@ interface OreraLogoProps {
   className?: string;
 }
 
-const EMBLEM_LOGO_SRC = resolveAssetUrl('assets/aistudio/orera-emblem.png');
+const EMBLEM_LOGO_SRC = resolveAssetUrl('assets/aistudio/IMG_20261217_165149_ee4e5934.jpg');
 const FULL_CARD_LOGO_SRC = resolveAssetUrl('assets/aistudio/orera-logo-full.png');
 
 export const OreraLogo: React.FC<OreraLogoProps> = ({ variant = 'header', className = '' }) => {

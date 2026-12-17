@@ -172,7 +172,7 @@ export const FALLBACK_PUBLIC_DATA: PublicBootstrapData = {
       slug: 'orera-lanca-plataforma-digital-demo',
       category: 'Institucional',
       excerpt:
-        'Conteúdo ilustrativo de demonstração: novo ecossistema reúne pedidos de socorro sem registo prévio, gestão de membros, cartão digital e área de parceiros.',
+        'Conteúdo ilustrativo de demonstração: novo ecossistema reúne pedidos de socorro sem registo prévio, gestão de membros, cartão digital e participação comunitária.',
       content:
         'Este artigo demonstra o módulo de notícias do portal público da ORERA.\n\nA nova plataforma digital foi concebida para colocar a proteção contra a violência em primeiro lugar, oferecendo um canal de pedido de socorro imediato onde qualquer pessoa pode descrever a sua situação e deixar um número de contacto telefónico sem precisar de criar conta.',
       coverImage: 'src/assets/images/hero_orera_community_1797338954566.jpg',

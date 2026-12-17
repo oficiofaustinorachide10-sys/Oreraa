@@ -26,12 +26,13 @@ import type {
   AnnouncementItem,
   DocumentItem,
   EventItem,
+  NotificationItem,
   OrganizationSettings,
   SessionData,
 } from '../types/orera';
 import type { WorkspaceArea } from './Header';
 
-type MemberTab =
+export type MemberTab =
   | 'overview'
   | 'community'
   | 'profile'
@@ -50,14 +51,7 @@ interface MemberDashboardPayload {
   activities: ActivityItem[];
   events: EventItem[];
   documents: DocumentItem[];
-  notifications: Array<{
-    id: number;
-    title: string;
-    message: string;
-    type: string;
-    isRead: boolean;
-    createdAt: string;
-  }>;
+  notifications: NotificationItem[];
   messages: Array<{
     id: number;
     recipientRole: string;
@@ -88,7 +82,10 @@ interface MemberWorkspaceProps {
   session: SessionData;
   settings?: OrganizationSettings | null;
   initialTab?: MemberTab;
+  initialChatGroupId?: number | null;
+  onClearInitialChatGroup?: () => void;
   onSelectArea: (area: WorkspaceArea) => void;
+  onOpenNotificationTarget?: (notif: NotificationItem) => Promise<void> | void;
   onOpenSOS: () => void;
   onOpenAuth: () => void;
   onSessionRefresh: () => Promise<void>;
@@ -136,7 +133,10 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   session,
   settings,
   initialTab = 'overview',
+  initialChatGroupId = null,
+  onClearInitialChatGroup,
   onSelectArea,
+  onOpenNotificationTarget,
   onOpenSOS,
   onOpenAuth,
   onSessionRefresh,
@@ -517,7 +517,13 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                 )}
 
                 {/* COMUNIDADE ORERA — CHAT PRIVADO */}
-                {tab === 'community' && <CommunityChat session={session} />}
+                {tab === 'community' && (
+                  <CommunityChat
+                    session={session}
+                    initialGroupId={initialChatGroupId}
+                    onClearInitialGroup={onClearInitialChatGroup}
+                  />
+                )}
 
                 {/* MEU PERFIL */}
                 {tab === 'profile' && (
@@ -782,11 +788,31 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                     ) : (
                       <div className="mt-4 divide-y divide-stone-200">
                         {data?.notifications.map((n) => (
-                          <div key={n.id} className="py-3.5 flex items-start justify-between gap-4">
-                            <div>
-                              <p className="text-sm font-semibold text-stone-900">{n.title}</p>
+                          <div
+                            key={n.id}
+                            className={`py-3.5 px-3 rounded-lg flex items-start justify-between gap-4 ${
+                              n.isRead ? '' : 'bg-purple-50/60'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (onOpenNotificationTarget) {
+                                  void onOpenNotificationTarget(n);
+                                } else {
+                                  void handleReadNotification(n.id);
+                                }
+                              }}
+                              className="text-left flex-1 hover:opacity-85"
+                            >
+                              <p className="text-sm font-semibold text-[#2E1065]">{n.title}</p>
                               <p className="text-sm text-stone-600">{n.message}</p>
-                            </div>
+                              {n.targetType && (
+                                <span className="mt-1 inline-block text-[11px] font-bold text-[#5B21B6]">
+                                  Tocar para abrir directamente →
+                                </span>
+                              )}
+                            </button>
                             {!n.isRead && (
                               <button
                                 type="button"

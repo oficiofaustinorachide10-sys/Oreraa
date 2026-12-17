@@ -65,7 +65,10 @@ app.use(express.json({ limit: '8mb' }));
 
 const realtimeClients = new Set<express.Response>();
 
-function broadcastRealtime(topic: 'engagement' | 'feed' | 'community', payload: Record<string, unknown> = {}) {
+function broadcastRealtime(
+  topic: 'engagement' | 'feed' | 'community' | 'notification',
+  payload: Record<string, unknown> = {},
+) {
   const message = `event: orera-update\ndata: ${JSON.stringify({ topic, at: new Date().toISOString(), ...payload })}\n\n`;
   for (const client of realtimeClients) {
     try {
@@ -253,6 +256,34 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
 });
 
+// Mobile App Distribution Metadata (never fakes an unavailable APK binary)
+app.get('/api/app/distribution-info', async (_req, res) => {
+  const localApkPath = path.resolve(process.cwd(), 'public/downloads/orera-android.apk');
+  let hasLocalApk = false;
+  try {
+    await fs.access(localApkPath);
+    hasLocalApk = true;
+  } catch {
+    hasLocalApk = false;
+  }
+  const externalApkUrl = (process.env['ORERA_APK_URL'] || '').trim();
+  const hasSignedApk = hasLocalApk || Boolean(externalApkUrl);
+
+  res.json({
+    appName: 'ORERA',
+    organization: 'Associação Rede de Raparigas em Acção',
+    version: '2.0.0',
+    buildCode: 200,
+    minAndroid: 'Android 8.0+',
+    minIos: 'iOS 15.0+',
+    pwaSupported: true,
+    hasSignedApk,
+    apkUrl: hasLocalApk ? './downloads/orera-android.apk' : externalApkUrl || null,
+    releaseNotes:
+      'Versão oficial móvel ORERA com instalação directa, notificações em tempo real, contador de mensagens no ícone, Comunidade privada e verificação QR.',
+  });
+});
+
 // Real-time Server-Sent Events stream for stars, comments, and live feed
 app.get('/api/realtime/stream', (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
@@ -377,113 +408,55 @@ async function getPublicationSummary(
 }
 
 async function dispatchNewContentNotification(params: {
-  contentType: 'news' | 'project' | 'event';
+  contentType: 'news' | 'project' | 'event' | 'announcement' | 'activity';
   id: number;
   title: string;
   summary: string;
 }): Promise<void> {
-  const labelMap = {
-    news: 'Nova Publicação',
-    project: 'Novo Projecto',
-    event: 'Novo Evento',
-  } as const;
-
-  const siteBase = (
-    process.env['PUBLIC_SITE_URL'] || 'https://oficiofaustinorachide10-sys.github.io/Oreraa'
-  ).replace(/\/+$/, '');
-  const contentUrl = `${siteBase}/#conteudo/${params.contentType}/${params.id}`;
+  // IMPORTANT: Email is strictly reserved for the Welcome Email on registration.
+  // All new publications, announcements, projects, events, and activities notify inside the mobile app only.
+  const titleMap: Record<typeof params.contentType, string> = {
+    news: 'ORERA — Nova publicação!',
+    project: 'ORERA — Nova publicação!',
+    activity: 'ORERA — Nova actividade!',
+    announcement: `ORERA — Comunicado: ${params.title}`,
+    event: `ORERA — Novo evento: ${params.title}`,
+  };
+  const bodyMap: Record<typeof params.contentType, string> = {
+    news: 'A associação publicou uma nova actualização. Entre na aplicação para consultar.',
+    project: 'A associação publicou uma nova actualização. Entre na aplicação para consultar.',
+    activity: `Nova actividade registada: ${params.title}. Entre na aplicação para consultar.`,
+    announcement: params.summary.slice(0, 180) || 'Novo comunicado oficial da ORERA.',
+    event: params.summary.slice(0, 180) || 'Novo evento disponível na ORERA.',
+  };
+  const notifType =
+    params.contentType === 'event'
+      ? 'evento'
+      : params.contentType === 'announcement'
+        ? 'aviso'
+        : 'publicacao';
 
   try {
-    const allUsers = await db
-      .select({
-        id: users.id,
-        email: users.email,
-        displayName: users.displayName,
-        notificationPrefs: users.notificationPrefs,
-      })
-      .from(users);
-
-    const emailRecipients = allUsers.filter(
-      (u) => u.email && !u.email.endsWith('@orera.local') && u.notificationPrefs?.emailAlerts !== false,
-    );
-
+    const allUsers = await db.select({ id: users.id }).from(users);
     if (allUsers.length > 0) {
       await db.insert(notifications).values(
         allUsers.map((u) => ({
           userId: u.id,
-          title: `${labelMap[params.contentType]}: ${params.title}`,
-          message: `${params.summary.slice(0, 160)} — ${contentUrl}`,
-          type: params.contentType === 'event' ? 'evento' : 'info',
+          title: titleMap[params.contentType],
+          message: bodyMap[params.contentType],
+          type: notifType,
+          targetType: params.contentType,
+          targetId: params.id,
         })),
       );
     }
-
-    const resendKey = process.env['RESEND_API_KEY']?.trim();
-    const fromEmail =
-      process.env['RESEND_FROM_EMAIL']?.trim() || 'ORERA <notificacoes@orera.org>';
-
-    if (resendKey && emailRecipients.length > 0) {
-      const subject = `[ORERA] ${labelMap[params.contentType]}: ${params.title}`;
-      const safeTitle = escapeHtml(params.title);
-      const safeSummary = escapeHtml(params.summary);
-      const html = `
-        <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; color: #1c1917;">
-          <h2 style="color: #4C1D95;">${labelMap[params.contentType]} na Plataforma ORERA</h2>
-          <h3 style="margin-bottom: 8px;">${safeTitle}</h3>
-          <p style="line-height: 1.6; color: #44403c;">${safeSummary}</p>
-          <p style="margin-top: 20px;">
-            <a href="${contentUrl}" style="background:#4C1D95;color:#fff;padding:12px 20px;border-radius:999px;text-decoration:none;font-weight:bold;">
-              Ver conteúdo na plataforma
-            </a>
-          </p>
-        </div>
-      `;
-
-      for (let i = 0; i < emailRecipients.length; i += 50) {
-        const batch = emailRecipients.slice(i, i + 50).map((r) => ({
-          from: fromEmail,
-          to: [r.email],
-          subject,
-          html,
-        }));
-        await fetch('https://api.resend.com/emails/batch', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${resendKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(batch),
-        }).catch((err) => console.error('Resend batch dispatch error:', err));
-      }
-      return;
-    }
-
-    // Fallback: invoke Supabase Edge Function if service role key is configured
-    const serviceRoleKey = process.env['SUPABASE_SERVICE_ROLE_KEY']?.trim();
-    const sbUrl = (
-      process.env['SUPABASE_URL'] ||
-      process.env['VITE_SUPABASE_URL'] ||
-      supabaseConfig.supabaseUrl ||
-      ''
-    ).trim();
-    if (serviceRoleKey && sbUrl) {
-      await fetch(`${sbUrl.replace(/\/+$/, '')}/functions/v1/notify-new-content`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${serviceRoleKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          contentType: params.contentType,
-          id: params.id,
-          title: params.title,
-          summary: params.summary,
-          url: contentUrl,
-        }),
-      }).catch((err) => console.error('Edge function email dispatch error:', err));
-    }
+    broadcastRealtime('notification', {
+      targetType: params.contentType,
+      targetId: params.id,
+      title: titleMap[params.contentType],
+    });
   } catch (err) {
-    console.error('Failed to dispatch new content notification:', err);
+    console.error('Failed to dispatch mobile content notification:', err);
   }
 }
 
@@ -520,15 +493,22 @@ async function sendWelcomeEmailForUser(
       await db.insert(notifications).values({
         userId: user.id,
         title: subject,
-        message: `Olá ${user.displayName}, a sua conta foi criada e autenticada com sucesso na plataforma ORERA.`,
+        message: `Olá ${user.displayName}, a sua conta foi criada com sucesso na aplicação oficial ORERA.`,
         type: 'sucesso',
+        targetType: 'profile',
+        targetId: user.id,
+      });
+      broadcastRealtime('notification', {
+        targetType: 'profile',
+        targetId: user.id,
+        userId: user.id,
       });
     }
 
     const siteBase = (
       process.env['PUBLIC_SITE_URL'] || 'https://oficiofaustinorachide10-sys.github.io/Oreraa'
     ).replace(/\/+$/, '');
-    const logoUrl = `${siteBase}/assets/aistudio/orera-logo-full.png`;
+    const logoUrl = `${siteBase}/assets/aistudio/IMG_20261217_165149_ee4e5934.jpg`;
     const resendKey = process.env['RESEND_API_KEY']?.trim();
     const fromEmail =
       process.env['RESEND_FROM_EMAIL']?.trim() || 'ORERA <notificacoes@orera.org>';
@@ -537,22 +517,39 @@ async function sendWelcomeEmailForUser(
     const html = `
       <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 620px; margin: 0 auto; border: 1px solid #e9d5ff; border-radius: 20px; overflow: hidden; background: #ffffff;">
         <div style="background: #ffffff; padding: 26px 28px 18px; text-align: center; border-bottom: 1px solid #f3e8ff;">
-          <img src="${escapeHtml(logoUrl)}" alt="ORERA — Associação Rede de Raparigas em Acção" style="height: 64px; width: auto; object-fit: contain; margin-bottom: 10px;" />
-          <p style="margin: 0; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: #6d28d9; font-weight: 700;">ORERA AI · Mensagem Oficial de Boas-Vindas</p>
+          <img src="${escapeHtml(logoUrl)}" alt="ORERA — Associação Rede de Raparigas em Acção" style="height: 76px; width: 76px; object-fit: contain; margin: 0 auto 10px; border-radius: 16px;" />
+          <p style="margin: 0; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: #6d28d9; font-weight: 700;">ORERA AI · Assistente da Associação Rede de Raparigas em Acção</p>
         </div>
         <div style="background: linear-gradient(135deg, #4C1D95, #6D28D9); padding: 24px 28px; color: #ffffff;">
-          <h1 style="margin: 0; font-size: 22px; line-height: 1.35;">${escapeHtml(subject)}</h1>
+          <h1 style="margin: 0; font-size: 21px; line-height: 1.35;">${escapeHtml(subject)}</h1>
         </div>
-        <div style="padding: 28px; color: #1c1917; background: #ffffff;">
-          <p style="margin: 0 0 14px; font-size: 15px;">Olá, <strong>${safeName}</strong>,</p>
-          <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.7; color: #44403c;">
-            A sua conta foi criada e autenticada com sucesso na plataforma digital da <strong>ORERA — Associação Rede de Raparigas em Acção</strong>. É uma honra acolher mais uma voz comprometida com a protecção, a dignidade e o empoderamento das raparigas.
+        <div style="padding: 28px; color: #1c1917; background: #ffffff; font-size: 14px; line-height: 1.7;">
+          <p style="margin: 0 0 14px; font-size: 15px;">Olá <strong>${safeName}</strong>,</p>
+          <p style="margin: 0 0 14px; color: #44403c;">
+            É com grande alegria que lhe damos as boas-vindas à <strong>ORERA — Associação Rede de Raparigas em Acção</strong>.
           </p>
-          <p style="margin: 0 0 22px; font-size: 14px; line-height: 1.7; color: #44403c;">
-            Já pode personalizar a sua fotografia de perfil, avaliar publicações com estrelas e comentários, acompanhar os nossos projectos e eventos, e solicitar a sua adesão oficial como membro da rede.
+          <p style="margin: 0 0 14px; color: #44403c;">
+            A sua conta foi criada com sucesso na nossa aplicação oficial. A partir de agora faz parte da nossa rede comunitária de protecção, dignidade, liderança e apoio mútuo.
+          </p>
+          <p style="margin: 0 0 14px; color: #44403c;">
+            Na aplicação ORERA poderá acompanhar as nossas iniciativas, receber actualizações da associação, participar nas conversas da comunidade, comentar publicações, aceder aos serviços de apoio e interagir com outros membros da nossa rede.
+          </p>
+          <p style="margin: 0 0 14px; color: #44403c;">
+            Estamos muito felizes por contar consigo nesta caminhada por uma sociedade mais justa, segura e igualitária.
+          </p>
+          <p style="margin: 0 0 14px; color: #44403c;">
+            Caso tenha dúvidas ou precise de apoio, utilize os canais internos da aplicação ORERA ou contacte a nossa equipa oficial.
+          </p>
+          <p style="margin: 0 0 20px; font-weight: 700; color: #4C1D95;">
+            Seja muito bem-vindo/a à ORERA!
+          </p>
+          <p style="margin: 0 0 22px; color: #1c1917;">
+            Com os melhores cumprimentos,<br />
+            <strong style="color: #4C1D95;">ORERA AI</strong><br />
+            <span style="font-size: 13px; color: #57534e;">Assistente da Associação Rede de Raparigas em Acção.</span>
           </p>
           <a href="${escapeHtml(siteBase)}" style="display: inline-block; background: #5B21B6; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 12px 26px; border-radius: 999px;">
-            Aceder à Plataforma ORERA →
+            Abrir Aplicação ORERA →
           </a>
           <div style="margin-top: 28px; padding-top: 18px; border-top: 1px solid #f5f5f4; font-size: 12px; color: #78716c; line-height: 1.6;">
             <strong style="color: #4C1D95;">ORERA — Associação Rede de Raparigas em Acção</strong><br />
@@ -688,8 +685,15 @@ async function notifyUsersAboutEvent(
         title,
         message,
         type,
+        targetType: 'event',
+        targetId: eventRow.id,
       })),
     );
+    broadcastRealtime('notification', {
+      targetType: 'event',
+      targetId: eventRow.id,
+      title,
+    });
   } catch (err) {
     console.error('Failed to broadcast event notification:', err);
   }
@@ -1162,6 +1166,51 @@ app.post('/api/publications/:entityType/:entityId/comments', requireAuth, async 
 
     const summary = await getPublicationSummary(entityType, entityId, req.dbUser!.id);
     broadcastRealtime('engagement', { entityType, entityId });
+
+    // Notify previous commenters and admin/coordination about the new comment (in-app notification only)
+    void (async () => {
+      try {
+        const previousCommenters = await db
+          .select({ userId: publicationComments.userId })
+          .from(publicationComments)
+          .where(
+            and(
+              eq(publicationComments.entityType, entityType),
+              eq(publicationComments.entityId, entityId),
+            ),
+          );
+        const adminStaff = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(or(eq(users.role, 'superadministrador'), eq(users.role, 'administrador')));
+
+        const recipientIds = new Set<number>();
+        for (const c of previousCommenters) recipientIds.add(c.userId);
+        for (const s of adminStaff) recipientIds.add(s.id);
+        recipientIds.delete(req.dbUser!.id);
+
+        if (recipientIds.size > 0) {
+          await db.insert(notifications).values(
+            Array.from(recipientIds).map((uid) => ({
+              userId: uid,
+              title: 'ORERA — Novo comentário',
+              message: `${req.dbUser!.displayName} comentou: "${content.slice(0, 110)}"`,
+              type: 'comentario',
+              targetType: entityType,
+              targetId: entityId,
+            })),
+          );
+          broadcastRealtime('notification', {
+            targetType: entityType,
+            targetId: entityId,
+            title: 'ORERA — Novo comentário',
+          });
+        }
+      } catch (notifErr) {
+        console.error('Comment notification error:', notifErr);
+      }
+    })();
+
     res.status(201).json({
       comment: {
         ...created,
@@ -1793,74 +1842,12 @@ app.post('/api/memberships/apply', requireAuth, async (req: AuthRequest, res) =>
   }
 });
 
-// Apply as Partner Organization
-app.post('/api/partners/apply', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const user = req.dbUser!;
-    const organizationName = sanitizeText(req.body?.organizationName, 160);
-    const sector = sanitizeText(req.body?.sector, 120);
-    const description = sanitizeText(req.body?.description, 2000);
-    const website = sanitizeText(req.body?.website, 240) || null;
-    const contactEmail = sanitizeText(req.body?.contactEmail, 160) || user.email;
-    const contactPhone = sanitizeText(req.body?.contactPhone, 40) || null;
-
-    if (!organizationName || !sector || !description) {
-      res.status(400).json({
-        error: 'Nome da organização, sector e descrição da parceria são obrigatórios.',
-      });
-      return;
-    }
-
-    const existing = await db
-      .select()
-      .from(partners)
-      .where(eq(partners.userId, user.id))
-      .limit(1);
-
-    if (existing.length > 0) {
-      const [updated] = await db
-        .update(partners)
-        .set({
-          organizationName,
-          sector,
-          description,
-          website,
-          contactEmail,
-          contactPhone,
-          status: existing[0].status === 'aprovado' ? 'aprovado' : 'pendente',
-          updatedAt: new Date(),
-        })
-        .where(eq(partners.id, existing[0].id))
-        .returning();
-      res.json({
-        partner: updated,
-        message: 'Registo de parceiro atualizado. Aguarda validação institucional.',
-      });
-      return;
-    }
-
-    const [created] = await db
-      .insert(partners)
-      .values({
-        userId: user.id,
-        organizationName,
-        sector,
-        description,
-        website,
-        contactEmail,
-        contactPhone,
-        status: 'pendente',
-      })
-      .returning();
-
-    res.status(201).json({
-      partner: created,
-      message: 'Pedido de parceria enviado com sucesso! Ficará pendente de aprovação.',
-    });
-  } catch (error) {
-    console.error('Partner apply error:', error);
-    res.status(500).json({ error: 'Erro ao submeter candidatura de parceria.' });
-  }
+// Public partner registration discontinued (use Apoiar a ORERA / Contactos)
+app.post('/api/partners/apply', requireAuth, (_req: AuthRequest, res) => {
+  res.status(410).json({
+    error:
+      'A inscrição pública de parceiros foi descontinuada. Utilize o canal institucional Apoiar a ORERA ou Contactos.',
+  });
 });
 
 // Member Workspace Dashboard
@@ -2045,50 +2032,11 @@ app.patch('/api/notifications/:id/read', requireAuth, async (req: AuthRequest, r
   }
 });
 
-// Partner Portal Workspace
-app.get('/api/partner/dashboard', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    await ensureSeeded();
-    const user = req.dbUser!;
-    const [partnerProfile] = await db
-      .select()
-      .from(partners)
-      .where(eq(partners.userId, user.id))
-      .limit(1);
-
-    const partnerProjects = partnerProfile
-      ? await db
-          .select()
-          .from(projects)
-          .where(eq(projects.partnerId, partnerProfile.id))
-          .orderBy(desc(projects.createdAt))
-      : [];
-
-    const allProjects = await db.select().from(projects).orderBy(desc(projects.createdAt));
-
-    const partnerDocs = await db
-      .select()
-      .from(documents)
-      .where(or(eq(documents.visibility, 'publico'), eq(documents.visibility, 'parceiros')))
-      .orderBy(desc(documents.createdAt));
-
-    const partnerAnnouncements = await db
-      .select()
-      .from(announcements)
-      .where(or(eq(announcements.audience, 'todos'), eq(announcements.audience, 'parceiros')))
-      .orderBy(desc(announcements.createdAt));
-
-    res.json({
-      partner: partnerProfile ?? null,
-      collaborativeProjects: partnerProjects,
-      institutionalProjects: allProjects,
-      documents: partnerDocs,
-      announcements: partnerAnnouncements,
-    });
-  } catch (error) {
-    console.error('Partner dashboard error:', error);
-    res.status(500).json({ error: 'Erro ao carregar área de parceiros.' });
-  }
+// Partner portal workspace discontinued
+app.get('/api/partner/dashboard', requireAuth, (_req: AuthRequest, res) => {
+  res.status(410).json({
+    error: 'A área pública de parceiros foi descontinuada. Consulte Apoiar a ORERA e Empresas Apoiantes.',
+  });
 });
 
 // ============================================================================
@@ -2902,12 +2850,6 @@ app.post(
         .returning();
 
       await notifyUsersAboutEvent(created, 'created');
-      await dispatchNewContentNotification({
-        contentType: 'event',
-        id: created.id,
-        title: created.title,
-        summary: created.description,
-      });
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'CRIAR_EVENTO', 'events', created.id, title);
       await recordRevision({
         entityType: 'event',
@@ -3044,6 +2986,14 @@ app.post(
         })
         .returning();
 
+      await dispatchNewContentNotification({
+        contentType: 'announcement',
+        id: created.id,
+        title: created.title,
+        summary: created.content,
+      });
+      await logAudit(req.dbUser!.email, req.dbUser!.role, 'CRIAR_COMUNICADO', 'announcements', created.id, title);
+      broadcastRealtime('feed', { entityType: 'announcement', id: created.id });
       res.status(201).json({ announcement: created });
     } catch (error) {
       console.error('Create announcement error:', error);
@@ -3188,6 +3138,12 @@ app.post(
           status,
         })
         .returning();
+      await dispatchNewContentNotification({
+        contentType: 'activity',
+        id: created.id,
+        title: created.title,
+        summary: created.description,
+      });
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'CRIAR_ACTIVIDADE', 'activities', created.id, title);
       broadcastRealtime('feed', { entityType: 'activity', id: created.id });
       res.status(201).json({ activity: created });
@@ -4422,6 +4378,41 @@ app.post(
           aiAnalysis: `${checkResult.reason} — Recomendação: ${checkResult.recommendedAction}`,
         });
       }
+
+      // Notify group participants inside the app about the new community message
+      void (async () => {
+        try {
+          const [grp] = await db
+            .select({ name: chatGroups.name })
+            .from(chatGroups)
+            .where(eq(chatGroups.id, groupId))
+            .limit(1);
+          const groupMembers = await db
+            .select({ userId: chatGroupMembers.userId })
+            .from(chatGroupMembers)
+            .where(eq(chatGroupMembers.groupId, groupId));
+          const recipients = groupMembers.map((m) => m.userId).filter((uid) => uid !== user.id);
+          if (recipients.length > 0) {
+            await db.insert(notifications).values(
+              recipients.map((uid) => ({
+                userId: uid,
+                title: `Comunidade ORERA · ${grp?.name || 'Grupo'}`,
+                message: `${user.displayName} enviou uma nova mensagem. Entre na aplicação para consultar.`,
+                type: 'comunidade',
+                targetType: 'chat_group',
+                targetId: groupId,
+              })),
+            );
+            broadcastRealtime('notification', {
+              targetType: 'chat_group',
+              targetId: groupId,
+              title: `Comunidade ORERA · ${grp?.name || 'Grupo'}`,
+            });
+          }
+        } catch (chatNotifErr) {
+          console.error('Community chat notification error:', chatNotifErr);
+        }
+      })();
 
       res.status(201).json({
         message: {

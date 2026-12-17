@@ -80,6 +80,8 @@ export interface NotificationItem {
   title: string;
   message: string;
   type: string;
+  targetType?: string | null;
+  targetId?: number | null;
   isRead: boolean;
   createdAt: string;
 }

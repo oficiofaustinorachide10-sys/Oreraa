@@ -293,6 +293,8 @@ export const notifications = pgTable('notifications', {
   title: text('title').notNull(),
   message: text('message').notNull(),
   type: text('type').notNull().default('info'),
+  targetType: text('target_type'),
+  targetId: integer('target_id'),
   isRead: boolean('is_read').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });

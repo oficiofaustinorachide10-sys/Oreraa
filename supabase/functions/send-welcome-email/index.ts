@@ -70,27 +70,44 @@ Deno.serve(async (req: Request) => {
 
     const safeName = escapeHtml(displayName);
     const safeSite = escapeHtml(publicSiteUrl);
-    const logoUrl = `${safeSite}/assets/aistudio/orera-logo-full.png`;
+    const logoUrl = `${safeSite}/assets/aistudio/IMG_20261217_165149_ee4e5934.jpg`;
 
     const html = `
       <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 620px; margin: 0 auto; border: 1px solid #e9d5ff; border-radius: 20px; overflow: hidden; background: #ffffff;">
         <div style="background: #ffffff; padding: 26px 28px 18px; text-align: center; border-bottom: 1px solid #f3e8ff;">
-          <img src="${logoUrl}" alt="ORERA — Associação Rede de Raparigas em Acção" style="height: 64px; width: auto; object-fit: contain; margin-bottom: 10px;" />
-          <p style="margin: 0; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: #6d28d9; font-weight: 700;">ORERA AI · Mensagem Oficial de Boas-Vindas</p>
+          <img src="${logoUrl}" alt="ORERA — Associação Rede de Raparigas em Acção" style="height: 76px; width: 76px; object-fit: contain; margin: 0 auto 10px; border-radius: 16px;" />
+          <p style="margin: 0; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: #6d28d9; font-weight: 700;">ORERA AI · Assistente da Associação Rede de Raparigas em Acção</p>
         </div>
         <div style="background: linear-gradient(135deg, #4C1D95, #6D28D9); padding: 24px 28px; color: #ffffff;">
-          <h1 style="margin: 0; font-size: 22px; line-height: 1.35;">Bem-vindo/a à ORERA — É bom ter-te na nossa rede!</h1>
+          <h1 style="margin: 0; font-size: 21px; line-height: 1.35;">Bem-vindo/a à ORERA — É bom ter-te na nossa rede!</h1>
         </div>
-        <div style="padding: 28px; color: #1c1917; background: #ffffff;">
-          <p style="margin: 0 0 14px; font-size: 15px;">Olá, <strong>${safeName}</strong>,</p>
-          <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.7; color: #44403c;">
-            A sua conta foi criada e autenticada com sucesso na plataforma digital da <strong>ORERA — Associação Rede de Raparigas em Acção</strong>. É uma honra acolher mais uma voz comprometida com a protecção, a dignidade e o empoderamento das raparigas.
+        <div style="padding: 28px; color: #1c1917; background: #ffffff; font-size: 14px; line-height: 1.7;">
+          <p style="margin: 0 0 14px; font-size: 15px;">Olá <strong>${safeName}</strong>,</p>
+          <p style="margin: 0 0 14px; color: #44403c;">
+            É com grande alegria que lhe damos as boas-vindas à <strong>ORERA — Associação Rede de Raparigas em Acção</strong>.
           </p>
-          <p style="margin: 0 0 22px; font-size: 14px; line-height: 1.7; color: #44403c;">
-            Já pode personalizar a sua fotografia de perfil, avaliar publicações com estrelas e comentários, acompanhar os nossos projectos e eventos, e solicitar a sua adesão oficial como membro da rede.
+          <p style="margin: 0 0 14px; color: #44403c;">
+            A sua conta foi criada com sucesso na nossa aplicação oficial. A partir de agora faz parte da nossa rede comunitária de protecção, dignidade, liderança e apoio mútuo.
+          </p>
+          <p style="margin: 0 0 14px; color: #44403c;">
+            Na aplicação ORERA poderá acompanhar as nossas iniciativas, receber actualizações da associação, participar nas conversas da comunidade, comentar publicações, aceder aos serviços de apoio e interagir com outros membros da nossa rede.
+          </p>
+          <p style="margin: 0 0 14px; color: #44403c;">
+            Estamos muito felizes por contar consigo nesta caminhada por uma sociedade mais justa, segura e igualitária.
+          </p>
+          <p style="margin: 0 0 14px; color: #44403c;">
+            Caso tenha dúvidas ou precise de apoio, utilize os canais internos da aplicação ORERA ou contacte a nossa equipa oficial.
+          </p>
+          <p style="margin: 0 0 20px; font-weight: 700; color: #4C1D95;">
+            Seja muito bem-vindo/a à ORERA!
+          </p>
+          <p style="margin: 0 0 22px; color: #1c1917;">
+            Com os melhores cumprimentos,<br />
+            <strong style="color: #4C1D95;">ORERA AI</strong><br />
+            <span style="font-size: 13px; color: #57534e;">Assistente da Associação Rede de Raparigas em Acção.</span>
           </p>
           <a href="${safeSite}" style="display: inline-block; background: #5B21B6; color: #ffffff; text-decoration: none; font-weight: 700; font-size: 13px; padding: 12px 26px; border-radius: 999px;">
-            Aceder à Plataforma ORERA →
+            Abrir Aplicação ORERA →
           </a>
           <div style="margin-top: 28px; padding-top: 18px; border-top: 1px solid #f5f5f4; font-size: 12px; color: #78716c; line-height: 1.6;">
             <strong style="color: #4C1D95;">ORERA — Associação Rede de Raparigas em Acção</strong><br />

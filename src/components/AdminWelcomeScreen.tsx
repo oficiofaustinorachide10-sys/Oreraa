@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { ArrowRight, ShieldCheck, Sparkles } from 'lucide-react';
+import { ArrowRight, ShieldCheck } from 'lucide-react';
+import { resolveAssetUrl } from '../lib/assets';
 
 interface AdminWelcomeScreenProps {
   isOpen: boolean;
@@ -37,9 +38,9 @@ export const AdminWelcomeScreen: React.FC<AdminWelcomeScreenProps> = ({
       <div className="w-full max-w-xl overflow-hidden rounded-3xl border border-purple-300/40 bg-white shadow-2xl">
         <div className="border-b border-purple-100 bg-white px-8 pt-8 pb-5 text-center">
           <img
-            src="assets/aistudio/orera-logo-full.png"
+            src={resolveAssetUrl('assets/aistudio/IMG_20261217_165149_ee4e5934.jpg')}
             alt="ORERA — Associação Rede de Raparigas em Acção"
-            className="mx-auto h-16 w-auto object-contain"
+            className="mx-auto h-20 w-20 rounded-2xl border border-purple-100 object-contain p-1 shadow-xs"
           />
           <p className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-purple-200 bg-[#FAF7FF] px-3.5 py-1 text-[11px] font-bold uppercase tracking-widest text-[#5B21B6]">
             <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
@@ -48,32 +49,23 @@ export const AdminWelcomeScreen: React.FC<AdminWelcomeScreenProps> = ({
         </div>
 
         <div className="p-8 space-y-6">
-          <div className="space-y-3 text-center">
+          <div className="space-y-2 text-center">
             <h2
               id="superadmin-welcome-title"
               className="font-serif text-2xl font-bold text-[#2E1065]"
             >
-              Bem-vindo, Administrador Principal da ORERA
+              Olá, tudo bem?
             </h2>
             <p className="text-xs font-semibold text-stone-500">
               {adminName} · {adminEmail}
             </p>
           </div>
 
-          <div className="rounded-2xl border border-purple-200 bg-[#FAF7FF] p-5 space-y-3 text-sm text-stone-700 leading-relaxed">
-            <p>
-              Esta conta detém privilégios exclusivos de <strong>Superadministrador</strong> para a
-              monitorização integral da plataforma ORERA, gestão de utilizadores e permissões,
-              aprovação institucional, moderação comunitária e acompanhamento estratégico com a{' '}
-              <strong>ORERA AI</strong>.
-            </p>
-            <p className="text-xs text-stone-600 flex items-start gap-2">
-              <Sparkles className="h-4 w-4 text-[#5B21B6] shrink-0 mt-0.5" aria-hidden="true" />
-              <span>
-                Todas as acções administrativas ficam registadas no Centro de Auditoria para
-                segurança, rastreabilidade e protecção da nossa rede. Esta mensagem de boas-vindas é
-                apresentada apenas neste primeiro acesso.
-              </span>
+          <div className="rounded-2xl border border-purple-200 bg-[#FAF7FF] p-6 space-y-3 text-base text-[#2E1065] leading-relaxed text-center">
+            <p className="font-bold text-lg">Bem-vindo/a à administração da ORERA!</p>
+            <p className="text-sm text-stone-700 leading-relaxed">
+              A partir de agora pode monitorar, gerir e acompanhar o desenvolvimento da associação
+              através do painel administrativo oficial.
             </p>
           </div>
 
