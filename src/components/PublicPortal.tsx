@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  Download,
   Eye,
   FileText,
   Gem,
@@ -23,6 +24,7 @@ import {
   ShieldAlert,
   Sparkles,
   Target,
+  Trash2,
   User,
   Users,
   X,
@@ -36,11 +38,18 @@ import {
 } from './PublicationFeedback';
 import { SafeImage } from './SafeImage';
 import { ShareMenu } from './ShareMenu';
+import { usePWAInstall } from '../hooks/usePWAInstall';
 import { resolveAssetUrl } from '../lib/assets';
-import { incrementLocalFallbackView, incrementSupabaseView } from '../lib/supabaseData';
+import { authFetch } from '../lib/authClient';
+import {
+  incrementLocalFallbackView,
+  incrementSupabaseView,
+  isOwnerAdminEmail,
+} from '../lib/supabaseData';
 import type { PublicPage } from './Header';
 import type {
   EventItem,
+  HeroSlideItem,
   NewsItem,
   ProjectItem,
   PublicationEntityType,
@@ -68,7 +77,7 @@ interface PublicPortalProps {
 
 const HERO_CAROUSEL_INTERVAL_MS = 10_000;
 
-const DEFAULT_HERO_SLIDES = [
+const DEFAULT_HERO_SLIDES: HeroSlideItem[] = [
   {
     id: -1,
     image: 'src/assets/images/hero_orera_community_1797338954566.jpg',
@@ -107,11 +116,30 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
 
   const heroSlides = useMemo(
     () =>
-      data.heroSlides && data.heroSlides.length > 0
+      data.heroSlides !== undefined
         ? data.heroSlides
         : DEFAULT_HERO_SLIDES,
     [data.heroSlides],
   );
+
+  const isSuperAdmin = Boolean(
+    session &&
+      session.user.role === 'superadministrador' &&
+      isOwnerAdminEmail(session.user.email),
+  );
+
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+  const [showAppGuide, setShowAppGuide] = useState(false);
+  const [appInstalling, setAppInstalling] = useState(false);
+  const [appInstallDone, setAppInstallDone] = useState(false);
+
+  const [deleteTarget, setDeleteTarget] = useState<{
+    entityType: 'news' | 'project' | 'event' | 'activity' | 'gallery';
+    id: number;
+    title: string;
+  } | null>(null);
+  const [deleteLoading, setDeleteLoading] = useState(false);
+  const [portalNotice, setPortalNotice] = useState<string | null>(null);
 
   // Hero background carousel (auto-rotates every 10 seconds)
   const [heroSlideIdx, setHeroSlideIdx] = useState(0);
@@ -136,6 +164,79 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
   const [expandedCardCommentsKey, setExpandedCardCommentsKey] = useState<string | null>(null);
   const [summaryOverrides, setSummaryOverrides] = useState<Record<string, PublicationSummary>>({});
   const viewedInSessionRef = useRef<Set<string>>(new Set());
+
+  // Reset optimistic overrides whenever the authenticated user changes
+  useEffect(() => {
+    setSummaryOverrides({});
+  }, [session?.user.id, session?.user.uid]);
+
+  const handleConfirmSuperadminDelete = async () => {
+    if (!deleteTarget || !isSuperAdmin) return;
+    setDeleteLoading(true);
+    try {
+      const res = await authFetch(
+        `./api/admin/publications/${deleteTarget.entityType}/${deleteTarget.id}`,
+        { method: 'DELETE' },
+      );
+      if (res.ok) {
+        setDeleteTarget(null);
+        await onRefreshPublic();
+        setPortalNotice('Publicação eliminada com sucesso pelo Superadministrador.');
+        window.setTimeout(() => setPortalNotice(null), 4000);
+      } else {
+        const json = (await res.json().catch(() => ({}))) as { error?: string };
+        setPortalNotice(json.error || 'Não foi possível eliminar esta publicação.');
+        window.setTimeout(() => setPortalNotice(null), 4000);
+      }
+    } catch {
+      setPortalNotice('Erro de ligação ao eliminar a publicação.');
+      window.setTimeout(() => setPortalNotice(null), 4000);
+    } finally {
+      setDeleteLoading(false);
+    }
+  };
+
+  const handleFeedAppDownload = async () => {
+    try {
+      const res = await fetch('./api/app/distribution-info');
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const info = (await res.json()) as {
+          version?: string;
+          hasSignedApk?: boolean;
+          apkUrl?: string | null;
+        };
+        const isAndroid =
+          typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
+        if (isAndroid && info.hasSignedApk && info.apkUrl) {
+          const link = document.createElement('a');
+          link.href = info.apkUrl;
+          link.download = `ORERA-v${info.version || '2.0.0'}.apk`;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          return;
+        }
+      }
+    } catch {
+      // Static deploy fallback
+    }
+
+    if (isInstallable) {
+      setAppInstalling(true);
+      try {
+        const accepted = await install();
+        if (accepted) {
+          setAppInstallDone(true);
+          return;
+        }
+      } finally {
+        setAppInstalling(false);
+      }
+    }
+
+    setShowAppGuide(true);
+  };
 
   // Project filters
   const [projectCat, setProjectCat] = useState('Todos');
@@ -219,7 +320,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
         id: n.id,
         title: n.title,
         excerpt: n.excerpt,
-        meta: `${n.category}${n.isDemo ? ' · Demonstração' : ''}`,
+        meta: `${n.category} · Por ${n.authorName}`,
         imageUrl: n.coverImage,
         dateLabel: formatFeedDateTime(n.createdAt, n.publishedAt),
         sortMs: Number.isNaN(ms) ? 0 : ms,
@@ -589,10 +690,26 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     }
   };
 
-  const activeSlide = heroSlides[safeSlideIdx] ?? heroSlides[0];
+  const activeSlide = heroSlides.length > 0 ? (heroSlides[safeSlideIdx] ?? heroSlides[0]) : null;
+  const activeSlideHasPhoto = Boolean(activeSlide?.image && activeSlide.image.trim().length > 0);
+  const activeSlideCaption = activeSlide?.caption?.trim() || '';
+  const activeSlideIsTextMode = Boolean(
+    activeSlide &&
+      (!activeSlideHasPhoto ||
+        activeSlide.mediaType === 'text' ||
+        activeSlide.mediaType === 'text_photo' ||
+        Boolean(activeSlideCaption)),
+  );
 
   return (
     <div className="pt-[84px] bg-white">
+      {portalNotice && (
+        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-2xl border border-purple-200 bg-[#2E1065] px-4 py-3 text-xs sm:text-sm font-semibold text-white shadow-xl">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-300" aria-hidden="true" />
+          <span>{portalNotice}</span>
+        </div>
+      )}
+
       {/* ===================================================================== */}
       {/* HOME PAGE — FAITHFUL REPRODUCTION OF REFERENCE DESIGN                 */}
       {/* ===================================================================== */}
@@ -600,19 +717,36 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
         <div>
           {/* 1. HERO SECTION */}
           <section className="relative overflow-hidden bg-[#3B0764] min-h-[540px] sm:min-h-[580px] lg:min-h-[615px] flex items-center">
-            {/* Background Media Layer (Auto-rotating 10s cross-fade carousel) */}
+            {/* Background Media Layer (Auto-rotating 10s cross-fade carousel: Photo, Text, or Text+Photo) */}
             <div className="absolute inset-0">
-              {heroSlides.map((slide, idx) => (
-                <img
-                  key={`${slide.id}-${idx}`}
-                  src={resolveAssetUrl(slide.image)}
-                  alt={slide.alt}
-                  aria-hidden={safeSlideIdx !== idx}
-                  className={`absolute inset-0 h-full w-full object-cover object-center transition-opacity duration-1000 ease-in-out ${
-                    safeSlideIdx === idx ? 'opacity-100' : 'opacity-0'
-                  }`}
+              {heroSlides.length === 0 ? (
+                <div
+                  className="absolute inset-0 bg-gradient-to-br from-[#2E1065] via-[#4C1D95] to-[#6D28D9]"
+                  aria-hidden="true"
                 />
-              ))}
+              ) : (
+                heroSlides.map((slide, idx) =>
+                  slide.image && slide.image.trim().length > 0 ? (
+                    <img
+                      key={`${slide.id}-${idx}`}
+                      src={resolveAssetUrl(slide.image)}
+                      alt={slide.alt || 'ORERA — Associação Rede de Raparigas em Acção'}
+                      aria-hidden={safeSlideIdx !== idx}
+                      className={`absolute inset-0 h-full w-full object-cover object-center transition-opacity duration-1000 ease-in-out ${
+                        safeSlideIdx === idx ? 'opacity-100' : 'opacity-0'
+                      }`}
+                    />
+                  ) : (
+                    <div
+                      key={`${slide.id}-${idx}`}
+                      aria-hidden={safeSlideIdx !== idx}
+                      className={`absolute inset-0 bg-gradient-to-br from-[#2E1065] via-[#4C1D95] to-[#7C3AED] transition-opacity duration-1000 ease-in-out ${
+                        safeSlideIdx === idx ? 'opacity-100' : 'opacity-0'
+                      }`}
+                    />
+                  ),
+                )
+              )}
 
               {/* Purple Translucent Gradient Overlay (Exact Reference Tonalidade) */}
               <div
@@ -642,108 +776,134 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
               />
             </svg>
 
-            {/* Left-Aligned White Text Content */}
-            <div className="relative z-10 mx-auto w-full max-w-[1380px] px-4 sm:px-6 lg:px-8 pt-12 pb-24">
-              <div className="max-w-[640px]">
-                <h1 className="font-serif text-[2.35rem] sm:text-5xl lg:text-[3.45rem] font-bold text-white leading-[1.06] tracking-tight drop-shadow-sm">
-                  Protecção, dignidade e oportunidades para cada rapariga.
-                </h1>
+            {/* Left-Aligned White Text Content + Optional Banner Highlight */}
+            <div className="relative z-10 mx-auto w-full max-w-[1380px] px-4 sm:px-6 lg:px-8 pt-12 pb-28">
+              <div className="flex flex-col lg:flex-row lg:items-end lg:justify-between gap-6">
+                <div className="max-w-[640px]">
+                  <h1 className="font-serif text-[2.35rem] sm:text-5xl lg:text-[3.45rem] font-bold text-white leading-[1.06] tracking-tight drop-shadow-sm">
+                    Protecção, dignidade e oportunidades para cada rapariga.
+                  </h1>
 
-                <div
-                  className="mt-4 mb-4 h-[2.5px] w-44 rounded-full bg-gradient-to-r from-[#A78BFA] via-[#8B5CF6]/70 to-transparent"
-                  aria-hidden="true"
-                />
+                  <div
+                    className="mt-4 mb-4 h-[2.5px] w-44 rounded-full bg-gradient-to-r from-[#A78BFA] via-[#8B5CF6]/70 to-transparent"
+                    aria-hidden="true"
+                  />
 
-                <p className="max-w-xl text-base sm:text-[17px] leading-relaxed text-purple-50/95">
-                  Uma rede de união, participação e acção comunitária, dedicada à promoção dos
-                  direitos, da liderança e do desenvolvimento das raparigas e jovens mulheres.
-                </p>
+                  <p className="max-w-xl text-base sm:text-[17px] leading-relaxed text-purple-50/95">
+                    Uma rede de união, participação e acção comunitária, dedicada à promoção dos
+                    direitos, da liderança e do desenvolvimento das raparigas e jovens mulheres.
+                  </p>
 
-                <div className="mt-7 flex flex-wrap items-center gap-3.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onNavigate('about');
-                      window.scrollTo({ top: 0, behavior: 'smooth' });
-                    }}
-                    className="inline-flex items-center gap-2 rounded-full bg-white px-6 py-3 text-xs font-bold uppercase tracking-wider text-[#4C1D95] shadow-md hover:bg-purple-50 transition-all whitespace-nowrap shrink-0"
-                  >
-                    <span>CONHEÇA A ORERA</span>
-                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                  </button>
-
-                  {session ? (
+                  <div className="mt-7 flex flex-wrap items-center gap-3.5">
                     <button
                       type="button"
-                      onClick={onOpenProfile}
-                      title="Abrir o meu perfil ORERA"
-                      className="inline-flex items-center gap-2.5 rounded-full border border-white/85 bg-[#4C1D95]/55 pl-2 pr-5 py-1.5 text-xs font-bold text-white backdrop-blur-sm hover:bg-[#4C1D95]/80 transition-all whitespace-nowrap shrink-0 shadow-md"
+                      onClick={() => {
+                        onNavigate('about');
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-white px-6 py-3 text-xs font-bold uppercase tracking-wider text-[#4C1D95] shadow-md hover:bg-purple-50 transition-all whitespace-nowrap shrink-0"
                     >
-                      <span className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full bg-white/25 ring-2 ring-white/75 shrink-0">
-                        {session.user.avatarUrl ? (
-                          <img
-                            src={session.user.avatarUrl}
-                            alt={session.user.displayName}
-                            referrerPolicy="no-referrer"
-                            className="h-full w-full object-cover"
-                          />
-                        ) : (
-                          <User className="h-4 w-4 text-white" aria-hidden="true" />
-                        )}
-                      </span>
-                      <span className="max-w-[200px] truncate text-sm font-bold tracking-normal">
-                        {session.user.displayName}
-                      </span>
+                      <span>CONHEÇA A ORERA</span>
+                      <ArrowRight className="h-4 w-4" aria-hidden="true" />
                     </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={onOpenAuth}
-                      className="inline-flex items-center gap-2 rounded-full border border-white/85 bg-[#4C1D95]/35 px-6 py-3 text-xs font-bold uppercase tracking-wider text-white backdrop-blur-sm hover:bg-[#4C1D95]/65 transition-all whitespace-nowrap shrink-0"
-                    >
-                      <Users className="h-4 w-4" aria-hidden="true" />
-                      <span>JUNTE-SE À NOSSA REDE</span>
-                    </button>
-                  )}
+
+                    {session ? (
+                      <button
+                        type="button"
+                        onClick={onOpenProfile}
+                        title="Abrir o meu perfil ORERA"
+                        className="inline-flex min-h-[44px] items-center gap-2.5 rounded-full border border-white/85 bg-[#4C1D95]/55 pl-2 pr-5 py-1.5 text-xs font-bold text-white backdrop-blur-sm hover:bg-[#4C1D95]/80 transition-all whitespace-nowrap shrink-0 shadow-md"
+                      >
+                        <span className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full bg-white/25 ring-2 ring-white/75 shrink-0">
+                          {session.user.avatarUrl ? (
+                            <img
+                              src={session.user.avatarUrl}
+                              alt={session.user.displayName}
+                              referrerPolicy="no-referrer"
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <User className="h-4 w-4 text-white" aria-hidden="true" />
+                          )}
+                        </span>
+                        <span className="max-w-[200px] truncate text-sm font-bold tracking-normal">
+                          {session.user.displayName}
+                        </span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={onOpenAuth}
+                        className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-white/85 bg-[#4C1D95]/35 px-6 py-3 text-xs font-bold uppercase tracking-wider text-white backdrop-blur-sm hover:bg-[#4C1D95]/65 transition-all whitespace-nowrap shrink-0"
+                      >
+                        <Users className="h-4 w-4" aria-hidden="true" />
+                        <span>JUNTE-SE À NOSSA REDE</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {activeSlide &&
+                  activeSlideIsTextMode &&
+                  (activeSlideCaption || !activeSlideHasPhoto) && (
+                    <div className="max-w-md rounded-2xl border border-white/25 bg-[#2E1065]/70 p-5 text-white shadow-xl backdrop-blur-md">
+                      {activeSlide.alt && (
+                        <p className="font-serif text-base sm:text-lg font-bold leading-snug text-white">
+                          {activeSlide.alt}
+                        </p>
+                      )}
+                      {activeSlideCaption && (
+                        <p className="mt-1.5 text-xs sm:text-sm leading-relaxed text-purple-100">
+                          {activeSlideCaption}
+                        </p>
+                      )}
+                    </div>
+                  )}
               </div>
             </div>
 
             {/* Banner Navigation Indicators & Lightbox Trigger */}
-            <div
-              className="absolute bottom-14 left-1/2 z-20 -translate-x-1/2 flex items-center gap-2 rounded-full bg-[#2E1065]/60 px-3 py-1.5 backdrop-blur-sm"
-              role="tablist"
-              aria-label="Diapositivos do banner institucional"
-            >
-              {heroSlides.map((slide, idx) => (
-                <button
-                  key={`${slide.id}-${idx}`}
-                  type="button"
-                  onClick={() => setHeroSlideIdx(idx)}
-                  aria-label={`Ver imagem ${idx + 1} do banner`}
-                  aria-selected={safeSlideIdx === idx}
-                  className={`h-2.5 rounded-full transition-all ${
-                    safeSlideIdx === idx ? 'w-3 bg-white' : 'w-2.5 bg-white/50 hover:bg-white/80'
-                  }`}
-                />
-              ))}
-              <span className="mx-1 h-3 w-px bg-white/30" aria-hidden="true" />
-              <button
-                type="button"
-                onClick={() =>
-                  setLightboxImage({
-                    src: activeSlide.image,
-                    alt: activeSlide.alt,
-                    caption: 'ORERA — Associação Rede de Raparigas em Acção',
-                  })
-                }
-                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-white/20 transition-colors cursor-zoom-in"
-                title="Ampliar fotografia do banner"
+            {heroSlides.length > 0 && (
+              <div
+                className="absolute bottom-14 left-1/2 z-20 -translate-x-1/2 flex items-center gap-2 rounded-full bg-[#2E1065]/60 px-3 py-1.5 backdrop-blur-sm"
+                role="tablist"
+                aria-label="Diapositivos do banner institucional"
               >
-                <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">Ampliar foto</span>
-              </button>
-            </div>
+                {heroSlides.map((slide, idx) => (
+                  <button
+                    key={`${slide.id}-${idx}`}
+                    type="button"
+                    onClick={() => setHeroSlideIdx(idx)}
+                    aria-label={`Ver destaque ${idx + 1} do banner`}
+                    aria-selected={safeSlideIdx === idx}
+                    className={`h-2.5 rounded-full transition-all ${
+                      safeSlideIdx === idx ? 'w-3 bg-white' : 'w-2.5 bg-white/50 hover:bg-white/80'
+                    }`}
+                  />
+                ))}
+                {activeSlide && activeSlideHasPhoto && (
+                  <>
+                    <span className="mx-1 h-3 w-px bg-white/30" aria-hidden="true" />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLightboxImage({
+                          src: activeSlide.image,
+                          alt: activeSlide.alt,
+                          caption:
+                            activeSlideCaption || 'ORERA — Associação Rede de Raparigas em Acção',
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-white/20 transition-colors cursor-zoom-in"
+                      title="Ampliar fotografia do banner"
+                    >
+                      <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span className="hidden sm:inline">Ampliar foto</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
 
             {/* Organic White Wave Transition into QUEM SOMOS */}
             <div
@@ -1305,7 +1465,9 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                                 {item.title}
                               </h3>
                               <p className="text-xs font-medium text-[#5B21B6]">{item.meta}</p>
-                              <p className="text-sm text-stone-600 line-clamp-2">{item.excerpt}</p>
+                              {item.excerpt && (
+                                <p className="text-sm text-stone-600 line-clamp-3">{item.excerpt}</p>
+                              )}
                             </div>
                           </div>
 
@@ -1332,17 +1494,36 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                                 </span>
                               )}
 
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setOpenCardOptionsKey((prev) => (prev === item.key ? null : item.key))
-                                }
-                                aria-expanded={optionsOpen}
-                                className="inline-flex items-center gap-1 rounded-full border border-purple-200 bg-white px-3 py-1.5 text-xs font-bold text-[#4C1D95] hover:bg-purple-50"
-                              >
-                                <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>Opções</span>
-                              </button>
+                              <div className="flex items-center gap-1.5">
+                                {isSuperAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setDeleteTarget({
+                                        entityType: item.kind,
+                                        id: item.id,
+                                        title: item.title,
+                                      })
+                                    }
+                                    className="inline-flex min-h-[44px] items-center gap-1 rounded-full border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100"
+                                    title="Eliminar publicação (Superadministrador)"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span className="hidden sm:inline">Eliminar</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setOpenCardOptionsKey((prev) => (prev === item.key ? null : item.key))
+                                  }
+                                  aria-expanded={optionsOpen}
+                                  className="inline-flex min-h-[44px] items-center gap-1 rounded-full border border-purple-200 bg-white px-3 py-1.5 text-xs font-bold text-[#4C1D95] hover:bg-purple-50"
+                                >
+                                  <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                                  <span>Opções</span>
+                                </button>
+                              </div>
                             </div>
 
                             {optionsOpen && (
@@ -1363,7 +1544,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                                       onClick={() => openArticleModal(item.news!)}
                                       className="rounded-lg bg-[#4C1D95] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#3B0764]"
                                     >
-                                      Ler artigo completo →
+                                      Ler publicação →
                                     </button>
                                   )}
                                   {item.project && (
@@ -1421,6 +1602,51 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                       );
                     })
                   )}
+                </div>
+              )}
+
+              {/* Feed-End Official Mobile App Download Block */}
+              {!isInstalled && (
+                <div className="mt-10 rounded-3xl border border-purple-200 bg-gradient-to-br from-[#FAF7FF] via-white to-purple-50/70 p-6 sm:p-7 shadow-[0_14px_34px_-18px_rgba(76,29,149,0.25)]">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-5">
+                    <div className="flex items-center gap-4">
+                      <img
+                        src={resolveAssetUrl('assets/aistudio/IMG_20261217_165149_ee4e5934.jpg')}
+                        alt="Aplicação Oficial ORERA"
+                        className="h-14 w-14 rounded-2xl border border-purple-200 bg-white object-contain p-1 shadow-xs shrink-0"
+                      />
+                      <div>
+                        <h3 className="font-serif text-lg sm:text-xl font-bold text-[#2E1065]">
+                          Descarregar Aplicação Oficial ORERA
+                        </h3>
+                        <p className="mt-1 text-xs sm:text-sm text-stone-600">
+                          Acompanhe as publicações, receba alertas em tempo real e participe na
+                          comunidade directamente no seu telemóvel.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="shrink-0">
+                      {appInstallDone ? (
+                        <div className="inline-flex min-h-[44px] items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-5 py-2.5 text-xs font-bold text-emerald-900">
+                          <CheckCircle2 className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+                          <span>Aplicação instalada!</span>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={handleFeedAppDownload}
+                          disabled={appInstalling}
+                          className="inline-flex min-h-[48px] w-full sm:w-auto items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#5B21B6] to-[#4C1D95] px-6 py-3 text-xs sm:text-sm font-bold text-white shadow-md hover:from-[#4C1D95] hover:to-[#3B0764] transition-all cursor-pointer disabled:opacity-60"
+                        >
+                          <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>
+                            {appInstalling ? 'A preparar...' : 'Descarregar Aplicação ORERA'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -1727,15 +1953,17 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                     key={proj.id}
                     className="flex flex-col overflow-hidden rounded-2xl border border-purple-100 bg-white shadow-xs"
                   >
-                    <div className="aspect-[4/3] w-full overflow-hidden bg-purple-50">
-                      <InteractivePhoto
-                        src={proj.imageUrl || ''}
-                        alt={proj.title}
-                        caption={`${proj.category} · ${proj.location}`}
-                        fallbackTitle={proj.title}
-                        onOpenLightbox={setLightboxImage}
-                      />
-                    </div>
+                    {proj.imageUrl && (
+                      <div className="aspect-[4/3] w-full overflow-hidden bg-purple-50">
+                        <InteractivePhoto
+                          src={proj.imageUrl}
+                          alt={proj.title}
+                          caption={`${proj.category} · ${proj.location}`}
+                          fallbackTitle={proj.title}
+                          onOpenLightbox={setLightboxImage}
+                        />
+                      </div>
+                    )}
                     <div className="flex flex-1 flex-col justify-between p-5 space-y-4">
                       <div>
                         <p className="text-xs font-semibold text-[#5B21B6]">
@@ -1768,6 +1996,22 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                             }
                           />
                           <div className="flex items-center gap-2">
+                            {isSuperAdmin && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    entityType: 'project',
+                                    id: proj.id,
+                                    title: proj.title,
+                                  })
+                                }
+                                className="inline-flex min-h-[40px] items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-bold text-red-700 hover:bg-red-100"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                Eliminar
+                              </button>
+                            )}
                             <ShareMenu
                               entityType="project"
                               entityId={proj.id}
@@ -1872,15 +2116,17 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                     key={item.id}
                     className="flex flex-col overflow-hidden rounded-2xl border border-purple-100 bg-white shadow-xs"
                   >
-                    <div className="aspect-[16/9] w-full overflow-hidden bg-purple-50">
-                      <InteractivePhoto
-                        src={item.coverImage || ''}
-                        alt={item.title}
-                        caption={`${item.category} · ${item.publishedAt} · ${item.authorName}`}
-                        fallbackTitle={item.title}
-                        onOpenLightbox={setLightboxImage}
-                      />
-                    </div>
+                    {item.coverImage && (
+                      <div className="aspect-[16/9] w-full overflow-hidden bg-purple-50">
+                        <InteractivePhoto
+                          src={item.coverImage}
+                          alt={item.title}
+                          caption={`${item.category} · ${item.publishedAt} · ${item.authorName}`}
+                          fallbackTitle={item.title}
+                          onOpenLightbox={setLightboxImage}
+                        />
+                      </div>
+                    )}
                     <div className="flex flex-1 flex-col justify-between p-6 space-y-4">
                       <div>
                         <p className="text-xs font-semibold text-[#5B21B6]">
@@ -1889,9 +2135,11 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                         <h2 className="mt-2 font-serif text-xl font-bold text-[#2E1065]">
                           {item.title}
                         </h2>
-                        <p className="mt-2.5 text-sm leading-relaxed text-stone-600">
-                          {item.excerpt}
-                        </p>
+                        {item.excerpt && (
+                          <p className="mt-2.5 text-sm leading-relaxed text-stone-600">
+                            {item.excerpt}
+                          </p>
+                        )}
                       </div>
 
                       <div className="space-y-3 border-t border-purple-100 pt-4">
@@ -1911,6 +2159,22 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                             }
                           />
                           <div className="flex items-center gap-3">
+                            {isSuperAdmin && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    entityType: 'news',
+                                    id: item.id,
+                                    title: item.title,
+                                  })
+                                }
+                                className="inline-flex min-h-[40px] items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-bold text-red-700 hover:bg-red-100"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                Eliminar
+                              </button>
+                            )}
                             <ShareMenu
                               entityType="news"
                               entityId={item.id}
@@ -1923,7 +2187,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                               onClick={() => openArticleModal(item)}
                               className="text-xs font-bold text-[#5B21B6] hover:underline"
                             >
-                              Ler artigo →
+                              Ler publicação →
                             </button>
                           </div>
                         </div>
@@ -2044,6 +2308,22 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                           />
 
                           <div className="flex items-center gap-2">
+                            {isSuperAdmin && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    entityType: 'event',
+                                    id: ev.id,
+                                    title: ev.title,
+                                  })
+                                }
+                                className="inline-flex min-h-[40px] items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-bold text-red-700 hover:bg-red-100"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                Eliminar
+                              </button>
+                            )}
                             <ShareMenu
                               entityType="event"
                               entityId={ev.id}
@@ -2149,12 +2429,35 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                     onOpenLightbox={setLightboxImage}
                   />
                 </div>
-                <figcaption className="p-4">
-                  <p className="text-xs font-semibold text-[#5B21B6]">
-                    {item.album} · {item.category}
-                  </p>
-                  <p className="mt-1 font-serif text-sm font-bold text-[#2E1065]">{item.title}</p>
-                  <p className="mt-1 text-xs text-stone-600">{item.caption}</p>
+                <figcaption className="p-4 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#5B21B6]">
+                        {item.album} · {item.category}
+                      </p>
+                      <p className="mt-1 font-serif text-sm font-bold text-[#2E1065]">{item.title}</p>
+                      {item.caption && (
+                        <p className="mt-1 text-xs text-stone-600">{item.caption}</p>
+                      )}
+                    </div>
+                    {isSuperAdmin && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDeleteTarget({
+                            entityType: 'gallery',
+                            id: item.id,
+                            title: item.title,
+                          })
+                        }
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-red-200 bg-red-50 px-2.5 py-1 text-[11px] font-bold text-red-700 hover:bg-red-100"
+                        title="Eliminar fotografia (Superadministrador)"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        Eliminar
+                      </button>
+                    )}
+                  </div>
                 </figcaption>
               </figure>
             ))}
@@ -2600,15 +2903,17 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
               </button>
             </div>
             <div className="p-6 space-y-5 max-h-[78vh] overflow-y-auto text-sm text-stone-700">
-              <div className="aspect-[16/9] w-full overflow-hidden rounded-xl bg-purple-50">
-                <InteractivePhoto
-                  src={selectedProject.imageUrl || ''}
-                  alt={selectedProject.title}
-                  caption={`${selectedProject.category} · ${selectedProject.location}`}
-                  fallbackTitle={selectedProject.title}
-                  onOpenLightbox={setLightboxImage}
-                />
-              </div>
+              {selectedProject.imageUrl && (
+                <div className="aspect-[16/9] w-full overflow-hidden rounded-xl bg-purple-50">
+                  <InteractivePhoto
+                    src={selectedProject.imageUrl}
+                    alt={selectedProject.title}
+                    caption={`${selectedProject.category} · ${selectedProject.location}`}
+                    fallbackTitle={selectedProject.title}
+                    onOpenLightbox={setLightboxImage}
+                  />
+                </div>
+              )}
 
               {/* Social & Link Sharing */}
               <ShareMenu
@@ -2704,15 +3009,17 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
               <h2 className="font-serif text-2xl font-bold text-[#2E1065]">
                 {selectedArticle.title}
               </h2>
-              <div className="aspect-[16/9] w-full overflow-hidden rounded-xl bg-purple-50">
-                <InteractivePhoto
-                  src={selectedArticle.coverImage || ''}
-                  alt={selectedArticle.title}
-                  caption={`${selectedArticle.category} · ${selectedArticle.publishedAt}`}
-                  fallbackTitle={selectedArticle.title}
-                  onOpenLightbox={setLightboxImage}
-                />
-              </div>
+              {selectedArticle.coverImage && (
+                <div className="aspect-[16/9] w-full overflow-hidden rounded-xl bg-purple-50">
+                  <InteractivePhoto
+                    src={selectedArticle.coverImage}
+                    alt={selectedArticle.title}
+                    caption={`${selectedArticle.category} · ${selectedArticle.publishedAt}`}
+                    fallbackTitle={selectedArticle.title}
+                    onOpenLightbox={setLightboxImage}
+                  />
+                </div>
+              )}
 
               <ShareMenu
                 entityType="news"
@@ -2733,9 +3040,11 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                 }}
               />
 
-              <div className="space-y-4 border-t border-purple-100 pt-4 text-base leading-relaxed text-stone-700 whitespace-pre-line">
-                {selectedArticle.content}
-              </div>
+              {selectedArticle.content && (
+                <div className="space-y-4 border-t border-purple-100 pt-4 text-base leading-relaxed text-stone-700 whitespace-pre-line">
+                  {selectedArticle.content}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -2938,6 +3247,127 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                 {selectedEntity.biography}
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Superadmin Publication Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1E103C]/70 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="public-delete-confirm-title"
+        >
+          <div className="w-full max-w-md rounded-3xl border border-red-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <h3
+                id="public-delete-confirm-title"
+                className="font-serif text-lg font-bold text-[#2E1065]"
+              >
+                Eliminar Publicação
+              </h3>
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleteLoading}
+                className="flex h-9 w-9 items-center justify-center rounded-full text-stone-500 hover:bg-purple-50"
+                aria-label="Cancelar"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="mt-3 text-sm leading-relaxed text-stone-700">
+              Tem a certeza de que pretende eliminar permanentemente{' '}
+              <strong className="text-[#2E1065]">&ldquo;{deleteTarget.title}&rdquo;</strong>? Esta
+              acção removerá o conteúdo, comentários e avaliações associadas.
+            </p>
+            <div className="mt-6 flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleteLoading}
+                className="min-h-[44px] rounded-full border border-purple-200 bg-white px-5 py-2.5 text-xs font-bold text-[#4C1D95] hover:bg-purple-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmSuperadminDelete}
+                disabled={deleteLoading}
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full bg-red-600 px-5 py-2.5 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-60"
+              >
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                <span>{deleteLoading ? 'A eliminar...' : 'Confirmar Eliminação'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Feed-End App Installation Instructions Modal */}
+      {showAppGuide && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1E103C]/70 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-3xl border border-purple-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <img
+                  src={resolveAssetUrl('assets/aistudio/IMG_20261217_165149_ee4e5934.jpg')}
+                  alt="ORERA"
+                  className="h-11 w-11 rounded-xl border border-purple-100 object-contain"
+                />
+                <h3 className="font-serif text-lg font-bold text-[#2E1065]">
+                  Instalar Aplicação ORERA
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAppGuide(false)}
+                className="flex h-10 w-10 items-center justify-center rounded-full text-stone-500 hover:bg-purple-50"
+                aria-label="Fechar"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-2.5 rounded-2xl border border-purple-100 bg-[#FAF7FF] p-4 text-xs sm:text-sm text-stone-700">
+              {isIOS ? (
+                <ol className="list-decimal space-y-1.5 pl-5">
+                  <li>
+                    Toque no botão <strong>Partilhar</strong> no Safari.
+                  </li>
+                  <li>
+                    Seleccione <strong>Adicionar ao Ecrã Principal</strong>.
+                  </li>
+                  <li>
+                    Confirme em <strong>Adicionar</strong> e abra o ícone ORERA.
+                  </li>
+                </ol>
+              ) : (
+                <ol className="list-decimal space-y-1.5 pl-5">
+                  <li>
+                    Abra o menu do navegador (<strong>⋮</strong>) ou o ícone de instalação na barra.
+                  </li>
+                  <li>
+                    Seleccione <strong>Instalar aplicação</strong> ou{' '}
+                    <strong>Adicionar ao ecrã inicial</strong>.
+                  </li>
+                  <li>Confirme para abrir a aplicação ORERA directamente no dispositivo.</li>
+                </ol>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowAppGuide(false)}
+              className="mt-5 min-h-[44px] w-full rounded-full bg-gradient-to-r from-[#5B21B6] to-[#4C1D95] px-5 py-3 text-sm font-bold text-white"
+            >
+              Entendido
+            </button>
           </div>
         </div>
       )}

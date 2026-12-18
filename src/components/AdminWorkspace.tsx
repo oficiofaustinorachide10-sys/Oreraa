@@ -40,11 +40,13 @@ import {
   UserCheck,
   Users,
   UsersRound,
+  X,
   XCircle,
 } from 'lucide-react';
 import { authFetch, logOut } from '../lib/authClient';
 import { resolveAssetUrl } from '../lib/assets';
 import { subscribeExpressRealtime } from '../lib/supabaseData';
+import { DevicePhotoPicker } from './DevicePhotoPicker';
 import type {
   AiAuditLogItem,
   ChatGroupItem,
@@ -85,6 +87,7 @@ type AdminTab =
   | 'comm_reports'
   | 'comm_moderation'
   // CONTEÚDOS
+  | 'quick_publish'
   | 'news'
   | 'projects'
   | 'events'
@@ -179,9 +182,53 @@ interface MonitoringPayload {
     createdAt: string;
   }>;
   publications: {
-    news: Array<{ id: number; title: string; category: string; publishedAt: string; status: string }>;
-    projects: Array<{ id: number; title: string; category: string; status: string; location: string }>;
-    events: Array<{ id: number; title: string; eventDate: string; status: string; location: string }>;
+    news: Array<{
+      id: number;
+      title: string;
+      category: string;
+      authorName?: string;
+      publishedAt: string;
+      status: string;
+      createdAt?: string;
+    }>;
+    projects: Array<{
+      id: number;
+      title: string;
+      category: string;
+      status: string;
+      location: string;
+      responsibleName?: string;
+      createdAt?: string;
+    }>;
+    events: Array<{
+      id: number;
+      title: string;
+      eventDate: string;
+      status: string;
+      location: string;
+      createdAt?: string;
+    }>;
+    activities?: Array<{
+      id: number;
+      title: string;
+      activityDate: string;
+      location: string;
+      status: string;
+      createdAt?: string;
+    }>;
+    announcements?: Array<{
+      id: number;
+      title: string;
+      audience: string;
+      createdAt?: string;
+    }>;
+    gallery?: Array<{
+      id: number;
+      title: string;
+      album: string;
+      category: string;
+      createdAt?: string;
+    }>;
     views: Array<{ entityType: string; entityId: number; viewsCount: number }>;
   };
   comments: Array<{
@@ -362,10 +409,28 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [memberSearch, setMemberSearch] = useState('');
 
   const [heroSlides, setHeroSlides] = useState<HeroSlideItem[]>(publicData.heroSlides ?? []);
+  const [slideMode, setSlideMode] = useState<'photo' | 'text' | 'text_photo'>('text_photo');
   const [slideAlt, setSlideAlt] = useState('');
-  const [slideUrl, setSlideUrl] = useState('');
+  const [slideCaption, setSlideCaption] = useState('');
   const [slideFileData, setSlideFileData] = useState('');
   const [slideUploading, setSlideUploading] = useState(false);
+
+  // Superadmin 3-Mode Quick Publisher State
+  const [pubMode, setPubMode] = useState<'text' | 'photo' | 'text_photo'>('text_photo');
+  const [pubTitle, setPubTitle] = useState('');
+  const [pubCategory, setPubCategory] = useState('Comunidade');
+  const [pubText, setPubText] = useState('');
+  const [pubImageData, setPubImageData] = useState('');
+  const [pubSubmitting, setPubSubmitting] = useState(false);
+
+  // Styled Confirmation Modal for Deleting ANY Publication (Superadmin exclusive)
+  const [deleteTarget, setDeleteTarget] = useState<{
+    entityType: 'news' | 'project' | 'event' | 'activity' | 'announcement' | 'gallery' | 'hero_slide';
+    id: number;
+    title: string;
+    meta: string;
+  } | null>(null);
+  const [deletingPub, setDeletingPub] = useState(false);
 
   const [usersList, setUsersList] = useState<AdminUserRow[]>([]);
   const [monitoring, setMonitoring] = useState<MonitoringPayload | null>(null);
@@ -398,11 +463,13 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [projDesc, setProjDesc] = useState('');
   const [projObj, setProjObj] = useState('');
   const [projStatus, setProjStatus] = useState('Planeado');
+  const [projImageData, setProjImageData] = useState('');
 
   const [newsTitle, setNewsTitle] = useState('');
   const [newsCat, setNewsCat] = useState('Institucional');
   const [newsExcerpt, setNewsExcerpt] = useState('');
   const [newsContent, setNewsContent] = useState('');
+  const [newsCoverData, setNewsCoverData] = useState('');
 
   const [annTitle, setAnnTitle] = useState('');
   const [annContent, setAnnContent] = useState('');
@@ -431,6 +498,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [evLoc, setEvLoc] = useState('');
   const [evMax, setEvMax] = useState('');
   const [evDesc, setEvDesc] = useState('');
+  const [evImageData, setEvImageData] = useState('');
   const [eventRegs, setEventRegs] = useState<{
     eventId: number;
     rows: Array<{ id: number; participantName: string; participantEmail: string; participantPhone: string | null }>;
@@ -696,7 +764,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     if (res.ok && json.sent) {
       showSuccess('E-mail de boas-vindas reenviado com sucesso.');
     } else {
-      setErrorMsg(json.error || 'Falha ao reenviar e-mail (verifique configuração Resend).');
+      setErrorMsg(json.error || 'Falha ao reenviar e-mail de boas-vindas.');
     }
   };
 
@@ -762,60 +830,120 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     const j = await res.json();
     if (res.ok) {
       await loadAllAdmin();
-      showSuccess(`Função RBAC atualizada para ${role}.`);
+      showSuccess(`Função institucional atualizada para ${role}.`);
     } else {
       setErrorMsg(j.error || 'Não foi possível alterar a função.');
     }
   };
 
-  const handleHeroSlideFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const handleQuickPublish = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+
+    if (pubMode === 'text' && !pubText.trim() && !pubTitle.trim()) {
+      setErrorMsg('Escreva o texto da publicação antes de confirmar.');
+      return;
+    }
+    if (pubMode === 'photo' && !pubImageData) {
+      setErrorMsg('Seleccione uma fotografia da galeria do dispositivo para publicar.');
+      return;
+    }
+    if (pubMode === 'text_photo' && (!pubImageData || (!pubText.trim() && !pubTitle.trim()))) {
+      setErrorMsg('Escreva um texto e seleccione uma fotografia da galeria.');
+      return;
+    }
+
+    setPubSubmitting(true);
     try {
-      setSlideFileData(await compressImageFile(file));
-      setSlideUrl('');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro ao preparar fotografia.');
+      const res = await authFetch('./api/admin/publications', {
+        method: 'POST',
+        body: JSON.stringify({
+          mode: pubMode,
+          title: pubTitle.trim(),
+          category: pubCategory.trim() || 'Comunidade',
+          text: pubText.trim(),
+          imageData: pubMode === 'text' ? null : pubImageData,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setErrorMsg(json.error || 'Erro ao divulgar publicação.');
+        return;
+      }
+      setPubTitle('');
+      setPubText('');
+      setPubImageData('');
+      await Promise.all([loadAllAdmin(), onRefreshPublic()]);
+      showSuccess(json.message || 'Publicação divulgada em tempo real no mural ORERA.');
+    } finally {
+      setPubSubmitting(false);
     }
   };
 
   const handleAddHeroSlide = async (e: React.FormEvent) => {
     e.preventDefault();
-    const imageSource = slideFileData || slideUrl.trim();
-    if (!imageSource) {
-      setErrorMsg('Carregue uma fotografia ou indique um URL HTTPS.');
+    setErrorMsg(null);
+    const hasPhoto = slideMode !== 'text' && Boolean(slideFileData);
+    const hasText = slideMode !== 'photo' && Boolean(slideCaption.trim() || slideAlt.trim());
+
+    if (slideMode === 'photo' && !hasPhoto) {
+      setErrorMsg('Seleccione uma fotografia da galeria do dispositivo para o banner.');
       return;
     }
+    if (slideMode === 'text' && !hasText) {
+      setErrorMsg('Escreva o texto para publicar no banner principal.');
+      return;
+    }
+    if (slideMode === 'text_photo' && (!hasPhoto || !hasText)) {
+      setErrorMsg('Seleccione uma fotografia e escreva o texto do banner.');
+      return;
+    }
+
     setSlideUploading(true);
     try {
       const res = await authFetch('./api/admin/hero-slides', {
         method: 'POST',
         body: JSON.stringify({
-          image: imageSource,
-          alt: slideAlt.trim() || 'Fotografia institucional ORERA',
+          image: slideMode === 'text' ? '' : slideFileData,
+          alt: slideAlt.trim() || slideCaption.trim() || 'Banner ORERA',
+          caption: slideCaption.trim(),
         }),
       });
       const json = await res.json();
       if (!res.ok) {
-        setErrorMsg(json.error || 'Erro ao adicionar fotografia.');
+        setErrorMsg(json.error || 'Erro ao adicionar publicação ao banner.');
         return;
       }
       setSlideAlt('');
-      setSlideUrl('');
+      setSlideCaption('');
       setSlideFileData('');
       await Promise.all([loadAllAdmin(), onRefreshPublic()]);
-      showSuccess('Fotografia adicionada ao carrossel.');
+      showSuccess('Banner principal actualizado em tempo real.');
     } finally {
       setSlideUploading(false);
     }
   };
 
-  const handleDeleteHeroSlide = async (id: number) => {
-    const res = await authFetch(`./api/admin/hero-slides/${id}`, { method: 'DELETE' });
-    if (res.ok) {
+  const handleConfirmUniversalDelete = async () => {
+    if (!deleteTarget || deletingPub) return;
+    setDeletingPub(true);
+    setErrorMsg(null);
+    try {
+      const endpoint =
+        deleteTarget.entityType === 'hero_slide'
+          ? `./api/admin/hero-slides/${deleteTarget.id}`
+          : `./api/admin/publications/${deleteTarget.entityType}/${deleteTarget.id}`;
+      const res = await authFetch(endpoint, { method: 'DELETE' });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg((json as { error?: string }).error || 'Não foi possível eliminar a publicação.');
+        return;
+      }
+      setDeleteTarget(null);
       await Promise.all([loadAllAdmin(), onRefreshPublic()]);
-      showSuccess('Fotografia removida do carrossel.');
+      showSuccess('Publicação eliminada permanentemente da plataforma.');
+    } finally {
+      setDeletingPub(false);
     }
   };
 
@@ -830,6 +958,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         description: projDesc,
         objectives: projObj,
         status: projStatus,
+        imageUrl: projImageData || undefined,
       }),
     });
     if (res.ok) {
@@ -837,16 +966,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       setProjLocation('');
       setProjDesc('');
       setProjObj('');
+      setProjImageData('');
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
       showSuccess('Projecto criado e registado no histórico.');
-    }
-  };
-
-  const handleDeleteProject = async (id: number) => {
-    const res = await authFetch(`./api/admin/projects/${id}`, { method: 'DELETE' });
-    if (res.ok) {
-      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
-      showSuccess('Projecto eliminado.');
     }
   };
 
@@ -859,22 +981,16 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         category: newsCat,
         excerpt: newsExcerpt,
         content: newsContent,
+        coverImage: newsCoverData || null,
       }),
     });
     if (res.ok) {
       setNewsTitle('');
       setNewsExcerpt('');
       setNewsContent('');
+      setNewsCoverData('');
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
       showSuccess('Notícia publicada e registada no histórico.');
-    }
-  };
-
-  const handleDeleteNews = async (id: number) => {
-    const res = await authFetch(`./api/admin/news/${id}`, { method: 'DELETE' });
-    if (res.ok) {
-      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
-      showSuccess('Notícia eliminada.');
     }
   };
 
@@ -889,6 +1005,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         location: evLoc,
         maxParticipants: evMax ? Number(evMax) : null,
         description: evDesc,
+        imageUrl: evImageData || null,
       }),
     });
     if (res.ok) {
@@ -897,6 +1014,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       setEvLoc('');
       setEvMax('');
       setEvDesc('');
+      setEvImageData('');
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
       showSuccess('Evento publicado e registado.');
     }
@@ -923,6 +1041,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
   const handleCreateGalleryItem = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!galUrl) {
+      setErrorMsg('Seleccione uma fotografia da galeria do dispositivo.');
+      return;
+    }
     const res = await authFetch('./api/admin/gallery', {
       method: 'POST',
       body: JSON.stringify({
@@ -943,14 +1065,6 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     setGalCaption('');
     await Promise.all([onRefreshPublic(), loadAllAdmin()]);
     showSuccess('Fotografia publicada na galeria.');
-  };
-
-  const handleDeleteGalleryItem = async (id: number) => {
-    const res = await authFetch(`./api/admin/gallery/${id}`, { method: 'DELETE' });
-    if (res.ok) {
-      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
-      showSuccess('Fotografia removida da galeria.');
-    }
   };
 
   const handleCreateActivity = async (e: React.FormEvent) => {
@@ -1210,11 +1324,20 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     {
       groupTitle: 'CONTEÚDOS',
       items: [
+        ...(isSuperAdmin
+          ? [
+              {
+                id: 'quick_publish' as AdminTab,
+                label: 'Publicar (3 Modos)',
+                icon: <Sparkles className="h-4 w-4" />,
+              },
+            ]
+          : []),
         { id: 'news', label: 'Notícias', icon: <Newspaper className="h-4 w-4" /> },
         { id: 'projects', label: 'Projectos', icon: <FolderKanban className="h-4 w-4" /> },
         { id: 'events', label: 'Eventos', icon: <Calendar className="h-4 w-4" /> },
         { id: 'gallery', label: 'Galeria', icon: <ImageIcon className="h-4 w-4" /> },
-        { id: 'carousel', label: 'Carrossel Hero', icon: <Upload className="h-4 w-4" /> },
+        { id: 'carousel', label: 'Banner Principal', icon: <Upload className="h-4 w-4" /> },
         { id: 'documents', label: 'Documentos', icon: <FileText className="h-4 w-4" /> },
       ],
     },
@@ -1567,21 +1690,57 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
             {/* ============================================================== */}
             {tab === 'mon_publications' && (
               <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-5">
-                <h2 className="text-lg font-semibold text-stone-950">Monitorização de Publicações</h2>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-semibold text-stone-950">Monitorização Global de Publicações</h2>
+                    <p className="text-xs text-stone-500">
+                      Controlo total sobre todas as publicações, projectos, eventos, actividades, comunicados e galeria da plataforma.
+                    </p>
+                  </div>
+                  {isSuperAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => selectTabWithGroup('quick_publish')}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#4C1D95] px-4 py-2 text-xs font-bold text-white hover:bg-[#3B0764]"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Nova Publicação
+                    </button>
+                  )}
+                </div>
                 <div className="space-y-4 text-xs">
                   <div>
-                    <h3 className="font-bold text-[#4C1D95] mb-2">Notícias ({monitoring?.publications.news.length ?? 0})</h3>
+                    <h3 className="font-bold text-[#4C1D95] mb-2">Notícias & Mural ({monitoring?.publications.news.length ?? 0})</h3>
                     <div className="divide-y divide-stone-100 border border-stone-200 rounded-xl">
                       {(monitoring?.publications.news ?? []).map((n) => {
                         const views = monitoring?.publications.views.find(
                           (v) => v.entityType === 'news' && v.entityId === n.id,
                         )?.viewsCount ?? 0;
                         return (
-                          <div key={n.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
-                            <span className="font-semibold text-stone-900">{n.title}</span>
-                            <span className="text-stone-500 tabular-nums">
-                              {n.category} · {n.publishedAt} · {views} visualizações
-                            </span>
+                          <div key={n.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-stone-900 truncate">{n.title}</p>
+                              <p className="text-stone-500 tabular-nums">
+                                {n.category} · {n.authorName || 'ORERA'} · {n.publishedAt} · {views} visualizações
+                              </p>
+                            </div>
+                            {isSuperAdmin && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    entityType: 'news',
+                                    id: n.id,
+                                    title: n.title,
+                                    meta: `${n.category} · Autor: ${n.authorName || 'ORERA'} · ${n.publishedAt}`,
+                                  })
+                                }
+                                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 shrink-0"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Eliminar
+                              </button>
+                            )}
                           </div>
                         );
                       })}
@@ -1595,11 +1754,30 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           (v) => v.entityType === 'project' && v.entityId === p.id,
                         )?.viewsCount ?? 0;
                         return (
-                          <div key={p.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
-                            <span className="font-semibold text-stone-900">{p.title}</span>
-                            <span className="text-stone-500 tabular-nums">
-                              {p.status} · {p.location} · {views} visualizações
-                            </span>
+                          <div key={p.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-stone-900 truncate">{p.title}</p>
+                              <p className="text-stone-500 tabular-nums">
+                                {p.status} · {p.location} · {views} visualizações
+                              </p>
+                            </div>
+                            {isSuperAdmin && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    entityType: 'project',
+                                    id: p.id,
+                                    title: p.title,
+                                    meta: `Projecto · ${p.status} · ${p.location}`,
+                                  })
+                                }
+                                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 shrink-0"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Eliminar
+                              </button>
+                            )}
                           </div>
                         );
                       })}
@@ -1613,14 +1791,122 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           (v) => v.entityType === 'event' && v.entityId === ev.id,
                         )?.viewsCount ?? 0;
                         return (
-                          <div key={ev.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
-                            <span className="font-semibold text-stone-900">{ev.title}</span>
-                            <span className="text-stone-500 tabular-nums">
-                              {ev.eventDate} · {ev.status} · {views} visualizações
-                            </span>
+                          <div key={ev.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-stone-900 truncate">{ev.title}</p>
+                              <p className="text-stone-500 tabular-nums">
+                                {ev.eventDate} · {ev.status} · {views} visualizações
+                              </p>
+                            </div>
+                            {isSuperAdmin && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    entityType: 'event',
+                                    id: ev.id,
+                                    title: ev.title,
+                                    meta: `Evento · ${ev.eventDate} · ${ev.location}`,
+                                  })
+                                }
+                                className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 shrink-0"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Eliminar
+                              </button>
+                            )}
                           </div>
                         );
                       })}
+                    </div>
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-[#4C1D95] mb-2">Actividades ({monitoring?.publications.activities?.length ?? 0})</h3>
+                    <div className="divide-y divide-stone-100 border border-stone-200 rounded-xl">
+                      {(monitoring?.publications.activities ?? []).map((act) => (
+                        <div key={act.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-stone-900 truncate">{act.title}</p>
+                            <p className="text-stone-500 tabular-nums">
+                              {act.activityDate} · {act.location} · {act.status}
+                            </p>
+                          </div>
+                          {isSuperAdmin && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeleteTarget({
+                                  entityType: 'activity',
+                                  id: act.id,
+                                  title: act.title,
+                                  meta: `Actividade · ${act.activityDate} · ${act.location}`,
+                                })
+                              }
+                              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 shrink-0"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Eliminar
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-[#4C1D95] mb-2">Comunicados & Galeria/Banner ({(monitoring?.publications.announcements?.length ?? 0) + (monitoring?.publications.gallery?.length ?? 0)})</h3>
+                    <div className="divide-y divide-stone-100 border border-stone-200 rounded-xl">
+                      {(monitoring?.publications.announcements ?? []).map((ann) => (
+                        <div key={`ann-${ann.id}`} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-stone-900 truncate">{ann.title}</p>
+                            <p className="text-stone-500">Comunicado · Público: {ann.audience}</p>
+                          </div>
+                          {isSuperAdmin && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeleteTarget({
+                                  entityType: 'announcement',
+                                  id: ann.id,
+                                  title: ann.title,
+                                  meta: `Comunicado · Público: ${ann.audience}`,
+                                })
+                              }
+                              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 shrink-0"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Eliminar
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                      {(monitoring?.publications.gallery ?? []).map((gal) => (
+                        <div key={`gal-${gal.id}`} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-stone-900 truncate">{gal.title}</p>
+                            <p className="text-stone-500">
+                              {gal.album} · {gal.category}
+                            </p>
+                          </div>
+                          {isSuperAdmin && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeleteTarget({
+                                  entityType: 'gallery',
+                                  id: gal.id,
+                                  title: gal.title,
+                                  meta: `Galeria / Banner · Álbum: ${gal.album}`,
+                                })
+                              }
+                              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 shrink-0"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Eliminar
+                            </button>
+                          )}
+                        </div>
+                      ))}
                     </div>
                   </div>
                 </div>
@@ -2138,9 +2424,120 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
             {/* ============================================================== */}
             {/* 5. CONTEÚDOS                                                   */}
             {/* ============================================================== */}
+            {tab === 'quick_publish' && isSuperAdmin && (
+              <div className="space-y-6">
+                <form
+                  onSubmit={handleQuickPublish}
+                  className="rounded-2xl border border-purple-200 bg-white p-6 space-y-5 shadow-xs"
+                >
+                  <div>
+                    <span className="text-[11px] font-extrabold uppercase tracking-widest text-[#5B21B6]">
+                      Exclusivo Superadministrador
+                    </span>
+                    <h2 className="mt-1 font-serif text-xl font-bold text-[#2E1065]">
+                      Publicação no Mural ORERA
+                    </h2>
+                    <p className="mt-1 text-xs text-stone-500">
+                      Escolha o formato da publicação: apenas texto, apenas fotografia da galeria do dispositivo, ou texto acompanhado de fotografia.
+                    </p>
+                  </div>
+
+                  {/* 3-Mode Selector */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {[
+                      { id: 'text', label: 'Apenas Texto', desc: 'Mensagem ou comunicado directo' },
+                      { id: 'photo', label: 'Apenas Fotografia', desc: 'Imagem directa da galeria' },
+                      { id: 'text_photo', label: 'Texto + Fotografia', desc: 'Publicação completa' },
+                    ].map((modeOpt) => {
+                      const active = pubMode === modeOpt.id;
+                      return (
+                        <button
+                          key={modeOpt.id}
+                          type="button"
+                          onClick={() => setPubMode(modeOpt.id as 'text' | 'photo' | 'text_photo')}
+                          className={`min-h-[54px] rounded-xl border p-3 text-left transition-all cursor-pointer ${
+                            active
+                              ? 'border-[#5B21B6] bg-[#FAF7FF] ring-2 ring-[#5B21B6]/20'
+                              : 'border-stone-200 bg-white hover:bg-stone-50'
+                          }`}
+                        >
+                          <p className="text-xs font-extrabold text-[#2E1065]">{modeOpt.label}</p>
+                          <p className="mt-0.5 text-[11px] text-stone-500">{modeOpt.desc}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {pubMode !== 'photo' && (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <input
+                          type="text"
+                          value={pubTitle}
+                          onChange={(e) => setPubTitle(e.target.value)}
+                          placeholder="Título (opcional)"
+                          className="rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
+                        />
+                        <input
+                          type="text"
+                          value={pubCategory}
+                          onChange={(e) => setPubCategory(e.target.value)}
+                          placeholder="Categoria (ex: Comunidade)"
+                          className="rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
+                        />
+                      </div>
+                      <textarea
+                        rows={4}
+                        value={pubText}
+                        onChange={(e) => setPubText(e.target.value)}
+                        placeholder="Escreva o conteúdo da sua publicação..."
+                        className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-sm"
+                      />
+                    </div>
+                  )}
+
+                  {pubMode !== 'text' && (
+                    <DevicePhotoPicker
+                      value={pubImageData}
+                      onChange={setPubImageData}
+                      label="Fotografia da Galeria do Dispositivo"
+                      helperText={
+                        pubMode === 'photo'
+                          ? 'Pode publicar apenas a fotografia seleccionada sem necessitar de escrever texto.'
+                          : 'Seleccione uma fotografia da galeria do seu dispositivo para acompanhar o texto.'
+                      }
+                    />
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-purple-100">
+                    {(pubTitle || pubText || pubImageData) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPubTitle('');
+                          setPubText('');
+                          setPubImageData('');
+                        }}
+                        className="min-h-[44px] rounded-full border border-stone-300 px-5 py-2 text-xs font-bold text-stone-700 hover:bg-stone-50"
+                      >
+                        Cancelar
+                      </button>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={pubSubmitting}
+                      className="min-h-[44px] rounded-full bg-gradient-to-r from-[#5B21B6] to-[#4C1D95] px-6 py-2.5 text-xs font-extrabold uppercase tracking-wider text-white shadow-sm hover:from-[#4C1D95] hover:to-[#3B0764] disabled:opacity-60"
+                    >
+                      {pubSubmitting ? 'A publicar...' : 'Confirmar Publicação'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+
             {tab === 'news' && (
               <div className="space-y-6">
-                <form onSubmit={handleCreateNews} className="rounded-xl border border-stone-200 bg-white p-6 space-y-3">
+                <form onSubmit={handleCreateNews} className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
                   <h2 className="text-lg font-semibold text-stone-950">Publicar Notícia</h2>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <input type="text" required value={newsTitle} onChange={(e) => setNewsTitle(e.target.value)} placeholder="Título da notícia *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
@@ -2148,7 +2545,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   </div>
                   <input type="text" required value={newsExcerpt} onChange={(e) => setNewsExcerpt(e.target.value)} placeholder="Resumo breve *" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
                   <textarea required rows={3} value={newsContent} onChange={(e) => setNewsContent(e.target.value)} placeholder="Corpo completo da notícia *" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
-                  <button type="submit" className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white">Publicar Notícia</button>
+                  <DevicePhotoPicker
+                    value={newsCoverData}
+                    onChange={setNewsCoverData}
+                    label="Fotografia de Capa (opcional — Galeria do Dispositivo)"
+                  />
+                  <button type="submit" className="min-h-[44px] rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white">Publicar Notícia</button>
                 </form>
 
                 <div className="rounded-xl border border-stone-200 bg-white p-6 divide-y divide-stone-100">
@@ -2156,11 +2558,25 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     <div key={n.id} className="py-3 flex items-center justify-between gap-4">
                       <div>
                         <p className="text-sm font-medium text-stone-900">{n.title}</p>
-                        <p className="text-xs text-stone-500">{n.category} · {n.publishedAt}</p>
+                        <p className="text-xs text-stone-500">{n.category} · {n.publishedAt} · Por {n.authorName}</p>
                       </div>
-                      <button type="button" onClick={() => handleDeleteNews(n.id)} className="text-xs text-red-700 hover:underline">
-                        Eliminar
-                      </button>
+                      {isSuperAdmin && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeleteTarget({
+                              entityType: 'news',
+                              id: n.id,
+                              title: n.title,
+                              meta: `Notícia · ${n.category} · ${n.publishedAt}`,
+                            })
+                          }
+                          className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Eliminar
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -2169,7 +2585,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
             {tab === 'projects' && (
               <div className="space-y-6">
-                <form onSubmit={handleCreateProject} className="rounded-xl border border-stone-200 bg-white p-6 space-y-3">
+                <form onSubmit={handleCreateProject} className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
                   <h2 className="text-lg font-semibold text-stone-950">Novo Projecto</h2>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <input type="text" required value={projTitle} onChange={(e) => setProjTitle(e.target.value)} placeholder="Título do projecto *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
@@ -2180,13 +2596,18 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     <textarea required rows={2} value={projDesc} onChange={(e) => setProjDesc(e.target.value)} placeholder="Descrição *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
                     <textarea required rows={2} value={projObj} onChange={(e) => setProjObj(e.target.value)} placeholder="Objectivos *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
                   </div>
+                  <DevicePhotoPicker
+                    value={projImageData}
+                    onChange={setProjImageData}
+                    label="Fotografia do Projecto (opcional — Galeria do Dispositivo)"
+                  />
                   <div className="flex items-center justify-between gap-3">
                     <select value={projStatus} onChange={(e) => setProjStatus(e.target.value)} className="rounded-lg border border-stone-300 px-3 py-2 text-sm">
                       {['Planeado', 'Em execução', 'Suspenso', 'Concluído'].map((s) => (
                         <option key={s} value={s}>{s}</option>
                       ))}
                     </select>
-                    <button type="submit" className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white">Criar Projecto</button>
+                    <button type="submit" className="min-h-[44px] rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white">Criar Projecto</button>
                   </div>
                 </form>
 
@@ -2197,10 +2618,23 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         <p className="text-sm font-semibold text-stone-900">{p.title}</p>
                         <p className="text-xs text-stone-500">{p.category} · {p.status} · {p.location}</p>
                       </div>
-                      <button type="button" onClick={() => handleDeleteProject(p.id)} className="inline-flex items-center gap-1 rounded border border-red-200 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50">
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Eliminar
-                      </button>
+                      {isSuperAdmin && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeleteTarget({
+                              entityType: 'project',
+                              id: p.id,
+                              title: p.title,
+                              meta: `Projecto · ${p.status} · ${p.location}`,
+                            })
+                          }
+                          className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Eliminar
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -2209,7 +2643,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
             {tab === 'events' && (
               <div className="space-y-6">
-                <form onSubmit={handleCreateEvent} className="rounded-xl border border-stone-200 bg-white p-6 space-y-3">
+                <form onSubmit={handleCreateEvent} className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
                   <h2 className="text-lg font-semibold text-stone-950">Criar Evento</h2>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <input type="text" required value={evTitle} onChange={(e) => setEvTitle(e.target.value)} placeholder="Título do evento *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
@@ -2221,7 +2655,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     <input type="number" value={evMax} onChange={(e) => setEvMax(e.target.value)} placeholder="Limite de participantes (opcional)" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
                   </div>
                   <textarea required rows={2} value={evDesc} onChange={(e) => setEvDesc(e.target.value)} placeholder="Descrição do evento *" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
-                  <button type="submit" className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white">Publicar Evento</button>
+                  <DevicePhotoPicker
+                    value={evImageData}
+                    onChange={setEvImageData}
+                    label="Fotografia do Evento (opcional — Galeria do Dispositivo)"
+                  />
+                  <button type="submit" className="min-h-[44px] rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white">Publicar Evento</button>
                 </form>
 
                 <div className="rounded-xl border border-stone-200 bg-white p-6 divide-y divide-stone-100">
@@ -2233,7 +2672,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           {ev.eventDate} · {ev.location} · Estado: {ev.status} · Inscritas: {ev.registeredCount ?? 0}
                         </p>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <select value={ev.status} onChange={(e) => handleUpdateEventStatus(ev.id, e.target.value)} className="rounded border border-stone-300 px-2 py-1 text-xs font-medium text-stone-800">
                           <option value="Publicado">Publicado</option>
                           <option value="Concluído">Concluído</option>
@@ -2242,6 +2681,23 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         <button type="button" onClick={() => handleViewRegistrations(ev.id)} className="rounded border border-stone-300 px-3 py-1 text-xs font-semibold text-stone-700">
                           Ver Inscritas
                         </button>
+                        {isSuperAdmin && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDeleteTarget({
+                                entityType: 'event',
+                                id: ev.id,
+                                title: ev.title,
+                                meta: `Evento · ${ev.eventDate} · ${ev.location}`,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-red-200 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Eliminar
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -2261,18 +2717,22 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
             {tab === 'gallery' && (
               <div className="space-y-6">
-                <form onSubmit={handleCreateGalleryItem} className="rounded-xl border border-stone-200 bg-white p-6 space-y-3">
+                <form onSubmit={handleCreateGalleryItem} className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
                   <h2 className="text-lg font-semibold text-stone-950">Adicionar Fotografia à Galeria Pública</h2>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <input type="text" required value={galTitle} onChange={(e) => setGalTitle(e.target.value)} placeholder="Título *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                    <input type="text" value={galTitle} onChange={(e) => setGalTitle(e.target.value)} placeholder="Título (opcional)" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
                     <input type="text" value={galAlbum} onChange={(e) => setGalAlbum(e.target.value)} placeholder="Álbum" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
                     <input type="text" value={galCat} onChange={(e) => setGalCat(e.target.value)} placeholder="Categoria" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <input type="url" required value={galUrl} onChange={(e) => setGalUrl(e.target.value)} placeholder="URL HTTPS ou Data URL da imagem *" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
-                    <input type="text" value={galCaption} onChange={(e) => setGalCaption(e.target.value)} placeholder="Legenda" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
-                  </div>
-                  <button type="submit" className="rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white">Publicar na Galeria</button>
+                  <input type="text" value={galCaption} onChange={(e) => setGalCaption(e.target.value)} placeholder="Legenda (opcional)" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
+                  <DevicePhotoPicker
+                    value={galUrl}
+                    onChange={setGalUrl}
+                    label="Seleccionar Fotografia da Galeria do Dispositivo *"
+                  />
+                  <button type="submit" disabled={!galUrl} className="min-h-[44px] rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-50">
+                    Publicar na Galeria
+                  </button>
                 </form>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -2284,9 +2744,23 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           <p className="text-xs font-bold text-[#5B21B6]">{g.album} · {g.category}</p>
                           <p className="text-sm font-semibold text-stone-900 truncate">{g.title}</p>
                         </div>
-                        <button type="button" onClick={() => handleDeleteGalleryItem(g.id)} className="text-xs font-semibold text-red-700 hover:underline shrink-0">
-                          Remover
-                        </button>
+                        {isSuperAdmin && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDeleteTarget({
+                                entityType: 'gallery',
+                                id: g.id,
+                                title: g.title,
+                                meta: `Galeria · ${g.album}`,
+                              })
+                            }
+                            className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 shrink-0"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Eliminar
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -2298,41 +2772,105 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
               <div className="space-y-6">
                 <form onSubmit={handleAddHeroSlide} className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
                   <div>
-                    <h2 className="text-lg font-semibold text-stone-950">Carrossel da Página Inicial (10s)</h2>
-                    <p className="text-xs text-stone-500 mt-0.5">Carregue fotografias ou remova imagens exibidas no fundo do banner principal.</p>
+                    <h2 className="text-lg font-semibold text-stone-950">Banner Principal da Página Inicial (10s)</h2>
+                    <p className="text-xs text-stone-500 mt-0.5">
+                      Publique apenas fotografia, apenas texto institucional ou texto acompanhado de fotografia no carrossel do banner inicial.
+                    </p>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-purple-300 bg-[#FAF7FF] px-4 py-3 text-xs font-semibold text-[#4C1D95] hover:bg-purple-50">
-                      <Upload className="h-4 w-4" />
-                      <span>{slideFileData ? 'Fotografia pronta a publicar' : 'Seleccionar imagem (JPEG, PNG, WebP)'}</span>
-                      <input type="file" accept="image/jpeg,image/png,image/webp" onChange={handleHeroSlideFileSelect} className="sr-only" />
-                    </label>
-                    <input
-                      type="url"
-                      value={slideUrl}
-                      onChange={(e) => {
-                        setSlideUrl(e.target.value);
-                        if (e.target.value) setSlideFileData('');
-                      }}
-                      placeholder="Ou colar URL HTTPS..."
-                      className="w-full rounded-lg border border-stone-300 px-3 py-2.5 text-sm"
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {[
+                      { id: 'photo', label: 'Apenas Fotografia' },
+                      { id: 'text', label: 'Apenas Texto' },
+                      { id: 'text_photo', label: 'Texto + Fotografia' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setSlideMode(opt.id as 'photo' | 'text' | 'text_photo')}
+                        className={`min-h-[44px] rounded-xl border px-3 py-2 text-xs font-bold transition-colors ${
+                          slideMode === opt.id
+                            ? 'border-[#5B21B6] bg-[#FAF7FF] text-[#4C1D95]'
+                            : 'border-stone-200 bg-white text-stone-700 hover:bg-stone-50'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {slideMode !== 'text' && (
+                    <DevicePhotoPicker
+                      value={slideFileData}
+                      onChange={setSlideFileData}
+                      label="Fotografia do Banner (Galeria do Dispositivo)"
                     />
-                  </div>
-                  <input type="text" value={slideAlt} onChange={(e) => setSlideAlt(e.target.value)} placeholder="Descrição da fotografia" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
-                  <button type="submit" disabled={slideUploading || (!slideFileData && !slideUrl.trim())} className="rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-50">
-                    {slideUploading ? 'A guardar...' : 'Adicionar Fotografia ao Carrossel'}
+                  )}
+
+                  {slideMode !== 'photo' && (
+                    <div className="space-y-3">
+                      <input
+                        type="text"
+                        value={slideAlt}
+                        onChange={(e) => setSlideAlt(e.target.value)}
+                        placeholder="Título ou destaque do banner"
+                        className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                      />
+                      <textarea
+                        rows={2}
+                        value={slideCaption}
+                        onChange={(e) => setSlideCaption(e.target.value)}
+                        placeholder="Texto ou legenda exibida no banner..."
+                        className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                      />
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={slideUploading}
+                    className="min-h-[44px] rounded-full bg-[#4C1D95] px-6 py-2.5 text-xs font-bold text-white hover:bg-[#3B0764] disabled:opacity-50"
+                  >
+                    {slideUploading ? 'A publicar...' : 'Publicar no Banner Principal'}
                   </button>
                 </form>
 
                 <div className="rounded-xl border border-stone-200 bg-white p-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
                   {heroSlides.map((slide, index) => (
                     <div key={slide.id} className="overflow-hidden rounded-xl border border-stone-200 bg-[#FAF9FC]">
-                      <img src={resolveAssetUrl(slide.image)} alt={slide.alt} className="aspect-[16/9] w-full object-cover" />
+                      {slide.image ? (
+                        <img src={resolveAssetUrl(slide.image)} alt={slide.alt} className="aspect-[16/9] w-full object-cover" />
+                      ) : (
+                        <div className="aspect-[16/9] w-full bg-gradient-to-br from-[#2E1065] via-[#4C1D95] to-[#5B21B6] p-5 flex flex-col justify-center text-white">
+                          <p className="text-xs font-bold uppercase tracking-wider text-purple-200">Banner em Texto</p>
+                          <p className="mt-1 font-serif text-base font-bold line-clamp-2">{slide.alt}</p>
+                          {slide.caption && <p className="mt-1 text-xs text-purple-100 line-clamp-2">{slide.caption}</p>}
+                        </div>
+                      )}
                       <div className="flex items-center justify-between gap-3 p-3">
-                        <p className="truncate text-xs font-medium text-stone-700">#{index + 1} · {slide.alt}</p>
-                        <button type="button" disabled={heroSlides.length <= 1} onClick={() => handleDeleteHeroSlide(slide.id)} className="text-xs font-semibold text-red-700 disabled:opacity-40">
-                          Remover
-                        </button>
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-stone-800">#{index + 1} · {slide.alt}</p>
+                          {slide.caption && (
+                            <p className="truncate text-[11px] text-stone-500">{slide.caption}</p>
+                          )}
+                        </div>
+                        {isSuperAdmin && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDeleteTarget({
+                                entityType: 'hero_slide',
+                                id: slide.id,
+                                title: slide.alt,
+                                meta: `Banner Principal #${index + 1}`,
+                              })
+                            }
+                            className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 shrink-0"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Eliminar
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -2716,9 +3254,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
             {tab === 'rbac' && (
               <div className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
-                <h2 className="text-lg font-semibold text-stone-950">Permissões e Hierarquia (RBAC)</h2>
+                <h2 className="text-lg font-semibold text-stone-950">Permissões e Hierarquia</h2>
                 <p className="text-xs text-stone-500">
-                  A função <strong>superadministrador</strong> é verificada exclusivamente via e-mail Google confirmado (<code>oficiorachide2003@gmail.com</code>) e nunca pode ser atribuída por formulário.
+                  A função <strong>superadministrador</strong> é verificada exclusivamente via conta Google confirmada (<code>oficiorachide2003@gmail.com</code>) e nunca pode ser atribuída por formulário.
                 </p>
                 <div className="divide-y divide-stone-100">
                   {usersList.map((u) => (
@@ -2819,7 +3357,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     <strong>Superadministrador Verificado:</strong> Apenas a conta Google com e-mail verificado <code>oficiorachide2003@gmail.com</code> tem acesso total de superadministrador.
                   </li>
                   <li className="rounded-xl border border-purple-100 bg-[#FAF7FF] p-3.5">
-                    <strong>Privacidade na Comunidade:</strong> Salas e mensagens de grupo são estritamente privadas para membros autenticados e aprovados; nunca são indexadas publicamente nem partilhadas via Open Graph.
+                    <strong>Privacidade na Comunidade:</strong> Salas e mensagens de grupo são estritamente privadas para membros autenticados e aprovados; nunca são indexadas publicamente nem partilhadas externamente.
                   </li>
                   <li className="rounded-xl border border-purple-100 bg-[#FAF7FF] p-3.5">
                     <strong>Moderação com Supervisão Humana:</strong> Todas as acções sancionatórias exigem validação humana explícita, com suporte a recurso pelos membros e registo de auditoria.
@@ -2976,6 +3514,73 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
           </main>
         </div>
       </div>
+
+      {/* Styled Confirmation Modal for Superadmin Universal Deletion */}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#1E103C]/65 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-delete-pub-title"
+          onClick={() => !deletingPub && setDeleteTarget(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl border border-red-200 bg-white p-6 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-red-100 text-red-700">
+                  <Trash2 className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div>
+                  <h3 id="confirm-delete-pub-title" className="font-serif text-lg font-bold text-stone-950">
+                    Eliminar Publicação
+                  </h3>
+                  <p className="text-xs text-stone-500">Acção exclusiva do superadministrador</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={deletingPub}
+                onClick={() => setDeleteTarget(null)}
+                className="flex h-9 w-9 items-center justify-center rounded-full text-stone-400 hover:bg-stone-100 hover:text-stone-700"
+                aria-label="Cancelar"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl border border-stone-200 bg-stone-50 p-4 space-y-1">
+              <p className="text-sm font-bold text-stone-900">{deleteTarget.title}</p>
+              <p className="text-xs text-stone-600">{deleteTarget.meta}</p>
+            </div>
+
+            <p className="text-xs leading-relaxed text-stone-600">
+              Esta publicação e todos os seus comentários e avaliações associados serão removidos permanentemente em tempo real. Deseja continuar?
+            </p>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={deletingPub}
+                onClick={() => setDeleteTarget(null)}
+                className="min-h-[44px] rounded-full border border-stone-300 px-5 py-2 text-xs font-bold text-stone-700 hover:bg-stone-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={deletingPub}
+                onClick={handleConfirmUniversalDelete}
+                className="min-h-[44px] rounded-full bg-red-700 px-5 py-2 text-xs font-bold text-white hover:bg-red-800 disabled:opacity-60"
+              >
+                {deletingPub ? 'A eliminar...' : 'Confirmar Eliminação'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

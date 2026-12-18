@@ -147,6 +147,14 @@ async function ensureRuntimeSchema(): Promise<void> {
         justification text,
         created_at timestamp NOT NULL DEFAULT now()
       );
+      CREATE TABLE IF NOT EXISTS user_follows (
+        id serial PRIMARY KEY,
+        follower_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        following_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at timestamp NOT NULL DEFAULT now()
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS user_follows_unique_idx
+        ON user_follows (follower_id, following_id);
     `);
   } catch (err) {
     console.warn('Runtime schema sync skipped:', err);

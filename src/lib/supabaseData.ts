@@ -375,7 +375,8 @@ export async function fetchSupabaseActiveMembersCount(): Promise<number | null> 
   try {
     const { count, error } = await sb
       .from('profiles')
-      .select('id', { count: 'exact', head: true });
+      .select('id', { count: 'exact', head: true })
+      .eq('profile_completed', true);
     if (error || typeof count !== 'number') return null;
     return count;
   } catch {

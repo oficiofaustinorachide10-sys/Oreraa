@@ -37,6 +37,7 @@ import {
 } from './components/ProfileOnboardingModal';
 import { PublicPortal } from './components/PublicPortal';
 import { SOSModal } from './components/SOSModal';
+import { SplashScreen } from './components/SplashScreen';
 import { FALLBACK_PUBLIC_DATA } from './data/fallbackPublicData';
 import type {
   AppRole,
@@ -99,8 +100,13 @@ function mergeEngagement(
   if (!base && !sb) return undefined;
   if (!base) return sb;
   if (!sb) return base;
-  const ratingsCount = Math.max(base.ratingsCount ?? 0, sb.ratingsCount ?? 0);
-  const totalStars = Math.max(base.totalStars ?? 0, sb.totalStars ?? 0);
+  const baseHasStars = (base.ratingsCount ?? 0) > 0 || Boolean(base.userRating);
+  const ratingsCount = baseHasStars
+    ? base.ratingsCount
+    : Math.max(base.ratingsCount ?? 0, sb.ratingsCount ?? 0);
+  const totalStars = baseHasStars
+    ? base.totalStars
+    : Math.max(base.totalStars ?? 0, sb.totalStars ?? 0);
   const averageStars =
     ratingsCount > 0
       ? Number((totalStars / ratingsCount).toFixed(1))
@@ -122,12 +128,13 @@ export default function App() {
   const [isMobileAppRuntime, setIsMobileAppRuntime] = useState<boolean>(() =>
     detectMobileAppRuntime(),
   );
+  const [showSplash, setShowSplash] = useState<boolean>(() => detectMobileAppRuntime());
   const [swUpdateWaiting, setSwUpdateWaiting] = useState<ServiceWorker | null>(null);
 
   const [publicData, setPublicData] = useState<PublicBootstrapData>(FALLBACK_PUBLIC_DATA);
   const [loadingPublic, setLoadingPublic] = useState(true);
   const [publicError, setPublicError] = useState<string | null>(null);
-  const [activeMembersCount, setActiveMembersCount] = useState<number>(1);
+  const [activeMembersCount, setActiveMembersCount] = useState<number>(0);
 
   const [session, setSession] = useState<SessionData | null>(null);
   const [authUser, setAuthUser] = useState<SupabaseUser | null>(null);
@@ -233,7 +240,9 @@ export default function App() {
       }
     }
 
-    setActiveMembersCount((prev) => Math.max(prev, apiCount ?? 0, sbCount ?? 0, 1));
+    if (typeof apiCount === 'number' || typeof sbCount === 'number') {
+      setActiveMembersCount(Math.max(apiCount ?? 0, sbCount ?? 0));
+    }
   }, []);
 
   const fetchPublicBootstrap = useCallback(
@@ -925,6 +934,7 @@ export default function App() {
   // =========================================================================
   return (
     <div className="min-h-screen flex flex-col bg-white text-[#1C1917]">
+      {showSplash && <SplashScreen onComplete={() => setShowSplash(false)} />}
       <Header
         activeArea={activeArea}
         activePublicPage={activePublicPage}

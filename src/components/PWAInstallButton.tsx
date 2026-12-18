@@ -14,14 +14,14 @@ export const PWAInstallButton: React.FC<{ variant?: 'light' | 'dark' }> = ({
 
   const buttonClasses =
     variant === 'dark'
-      ? 'inline-flex items-center gap-2 rounded-lg border border-stone-700 bg-stone-800 px-4 py-2 text-xs font-medium text-stone-100 hover:bg-stone-700 transition-colors whitespace-nowrap shrink-0'
-      : 'inline-flex items-center gap-2 rounded-lg border border-stone-300 bg-white px-4 py-2 text-xs font-medium text-stone-800 hover:bg-stone-50 transition-colors whitespace-nowrap shrink-0';
+      ? 'inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-stone-700 bg-stone-800 px-4 py-2 text-xs font-medium text-stone-100 hover:bg-stone-700 transition-colors whitespace-nowrap shrink-0'
+      : 'inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-stone-300 bg-white px-4 py-2 text-xs font-medium text-stone-800 hover:bg-stone-50 transition-colors whitespace-nowrap shrink-0';
 
   if (isInstallable) {
     return (
       <button type="button" onClick={install} className={buttonClasses}>
         <Download className="h-3.5 w-3.5" aria-hidden="true" />
-        Instalar Aplicação (PWA)
+        Instalar Aplicação ORERA
       </button>
     );
   }

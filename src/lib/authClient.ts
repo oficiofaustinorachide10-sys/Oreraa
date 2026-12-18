@@ -44,9 +44,9 @@ export async function signInWithGoogleDirectRedirect(): Promise<void> {
   const sb = (await ensureSupabaseClient()) ?? getSupabaseClient();
   if (!sb) {
     const err = new Error(
-      'Supabase Auth ainda não está configurado neste ambiente.',
+      'O acesso com Google ainda não está disponível neste ambiente.',
     ) as Error & { code?: string };
-    err.code = 'supabase/not-configured';
+    err.code = 'auth/not-configured';
     throw err;
   }
   const redirectTo = `${window.location.origin}${window.location.pathname}`;
@@ -78,10 +78,10 @@ export function formatGoogleAuthError(err: unknown): {
       ? String((err as { message?: unknown }).message || '')
       : '';
 
-  if (code === 'supabase/not-configured') {
+  if (code === 'auth/not-configured' || code === 'supabase/not-configured') {
     return {
       message:
-        'A autenticação Google via Supabase ainda não tem as credenciais configuradas neste ambiente (SUPABASE_URL e SUPABASE_ANON_KEY).',
+        'O acesso com conta Google está temporariamente indisponível. Tente novamente mais tarde.',
       canRetryRedirect: false,
       suggestNewTab: false,
       notConfigured: true,
@@ -91,7 +91,7 @@ export function formatGoogleAuthError(err: unknown): {
   if (/provider is not enabled|unsupported provider/i.test(rawMessage)) {
     return {
       message:
-        'O provedor Google ainda não está activado no painel do Supabase (Authentication → Providers → Google).',
+        'O acesso com conta Google está temporariamente indisponível nesta plataforma.',
       canRetryRedirect: false,
       suggestNewTab: false,
       notConfigured: false,
@@ -101,7 +101,7 @@ export function formatGoogleAuthError(err: unknown): {
   if (/network|fetch/i.test(rawMessage)) {
     return {
       message:
-        'Sem ligação à internet para contactar o servidor Supabase/Google. Verifique a sua rede e tente novamente.',
+        'Sem ligação à internet para iniciar sessão. Verifique a sua rede e tente novamente.',
       canRetryRedirect: false,
       suggestNewTab: false,
       notConfigured: false,
@@ -109,7 +109,7 @@ export function formatGoogleAuthError(err: unknown): {
   }
 
   return {
-    message: rawMessage || 'Não foi possível concluir a autenticação Google via Supabase.',
+    message: 'Não foi possível concluir o acesso com Google. Tente novamente.',
     canRetryRedirect: !isInIframe(),
     suggestNewTab: isInIframe(),
     notConfigured: false,

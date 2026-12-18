@@ -21,6 +21,7 @@ import { authFetch, getCurrentAuthUser, logOut } from '../lib/authClient';
 import { saveSupabaseProfileDetails } from '../lib/supabaseData';
 import { MemberDigitalCard } from './MemberDigitalCard';
 import { CommunityChat } from './CommunityChat';
+import { UserProfileModal } from './UserProfileModal';
 import type {
   ActivityItem,
   AnnouncementItem,
@@ -28,6 +29,7 @@ import type {
   EventItem,
   NotificationItem,
   OrganizationSettings,
+  PublicUserProfile,
   SessionData,
 } from '../types/orera';
 import type { WorkspaceArea } from './Header';
@@ -147,6 +149,13 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [photoUploading, setPhotoUploading] = useState(false);
+  const [directoryUsers, setDirectoryUsers] = useState<PublicUserProfile[]>([]);
+  const [directoryLoading, setDirectoryLoading] = useState(false);
+  const [selectedUserId, setSelectedUserId] = useState<number | null>(null);
+  const [myFollowCounts, setMyFollowCounts] = useState<{ followers: number; following: number }>({
+    followers: 0,
+    following: 0,
+  });
 
   useEffect(() => {
     if (initialTab) {
@@ -209,9 +218,40 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
     }
   }, [session.user]);
 
+  const loadDirectoryAndFollowStats = async () => {
+    setDirectoryLoading(true);
+    try {
+      const [dirRes, meRes] = await Promise.all([
+        authFetch('./api/users/directory').catch(() => fetch('./api/users/directory')),
+        authFetch(`./api/users/${session.user.id}/profile`).catch(() =>
+          fetch(`./api/users/${session.user.id}/profile`),
+        ),
+      ]);
+      if (dirRes.ok && (dirRes.headers.get('content-type') || '').includes('application/json')) {
+        const json = (await dirRes.json()) as { users?: PublicUserProfile[] };
+        setDirectoryUsers(Array.isArray(json.users) ? json.users : []);
+      }
+      if (meRes.ok && (meRes.headers.get('content-type') || '').includes('application/json')) {
+        const json = (await meRes.json()) as { profile?: PublicUserProfile };
+        if (json.profile) {
+          setMyFollowCounts({
+            followers: json.profile.followersCount ?? 0,
+            following: json.profile.followingCount ?? 0,
+          });
+        }
+      }
+    } catch {
+      // Offline / static deployment fallback
+    } finally {
+      setDirectoryLoading(false);
+    }
+  };
+
   useEffect(() => {
     loadDashboard();
-  }, []);
+    void loadDirectoryAndFollowStats();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session.user.id]);
 
   const showNotice = (msg: string) => {
     setFeedback(msg);
@@ -516,13 +556,77 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                   </div>
                 )}
 
-                {/* COMUNIDADE ORERA — CHAT PRIVADO */}
+                {/* COMUNIDADE ORERA — CHAT PRIVADO + DIRECTÓRIO DE SEGUIDORES */}
                 {tab === 'community' && (
-                  <CommunityChat
-                    session={session}
-                    initialGroupId={initialChatGroupId}
-                    onClearInitialGroup={onClearInitialChatGroup}
-                  />
+                  <div className="space-y-6">
+                    <CommunityChat
+                      session={session}
+                      initialGroupId={initialChatGroupId}
+                      onClearInitialGroup={onClearInitialChatGroup}
+                    />
+
+                    <div className="rounded-xl border border-stone-200 bg-white p-5 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h3 className="text-base font-bold text-[#2E1065]">
+                            Pessoas na Comunidade ORERA
+                          </h3>
+                          <p className="text-xs text-stone-500">
+                            Abra o perfil de qualquer membro para ver informações e seguir.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void loadDirectoryAndFollowStats()}
+                          className="min-h-[40px] rounded-full border border-purple-200 px-3.5 py-1.5 text-xs font-semibold text-[#4C1D95] hover:bg-purple-50"
+                        >
+                          Actualizar Lista
+                        </button>
+                      </div>
+
+                      {directoryLoading && directoryUsers.length === 0 ? (
+                        <p className="text-xs text-stone-500">A carregar utilizadores...</p>
+                      ) : directoryUsers.filter((u) => u.id !== session.user.id).length === 0 ? (
+                        <p className="text-xs text-stone-500">
+                          Ainda não existem outros perfis registados.
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                          {directoryUsers
+                            .filter((u) => u.id !== session.user.id)
+                            .map((person) => (
+                              <button
+                                key={person.id}
+                                type="button"
+                                onClick={() => setSelectedUserId(person.id)}
+                                className="flex items-center gap-3 rounded-xl border border-purple-100 bg-[#FAF7FF]/60 p-3 text-left hover:border-[#5B21B6] transition-colors"
+                              >
+                                <span className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full border border-purple-200 bg-purple-100 shrink-0">
+                                  {person.avatarUrl ? (
+                                    <img
+                                      src={person.avatarUrl}
+                                      alt={person.displayName}
+                                      referrerPolicy="no-referrer"
+                                      className="h-full w-full object-cover"
+                                    />
+                                  ) : (
+                                    <User className="h-4 w-4 text-[#5B21B6]" aria-hidden="true" />
+                                  )}
+                                </span>
+                                <span className="min-w-0 flex-1">
+                                  <span className="block truncate text-sm font-bold text-[#2E1065]">
+                                    {person.displayName}
+                                  </span>
+                                  <span className="block text-[11px] text-stone-500 tabular-nums">
+                                    {person.followersCount} seguidores · {person.isFollowing ? 'A seguir' : 'Ver perfil'}
+                                  </span>
+                                </span>
+                              </button>
+                            ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 )}
 
                 {/* MEU PERFIL */}
@@ -531,7 +635,18 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
                     onSubmit={handleSaveProfile}
                     className="rounded-xl border border-stone-200 bg-white p-6 space-y-5"
                   >
-                    <h2 className="text-xl font-semibold text-stone-950">Meu Perfil</h2>
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <h2 className="text-xl font-semibold text-stone-950">Meu Perfil</h2>
+                      <div className="flex items-center gap-2 text-xs font-bold text-[#4C1D95] tabular-nums">
+                        <span className="rounded-full border border-purple-200 bg-purple-50 px-3 py-1">
+                          {myFollowCounts.followers}{' '}
+                          {myFollowCounts.followers === 1 ? 'Seguidor' : 'Seguidores'}
+                        </span>
+                        <span className="rounded-full border border-purple-200 bg-purple-50 px-3 py-1">
+                          {myFollowCounts.following} A seguir
+                        </span>
+                      </div>
+                    </div>
 
                     {/* Circular Profile Photo Uploader */}
                     <div className="flex flex-col sm:flex-row sm:items-center gap-4 rounded-xl border border-purple-100 bg-[#FAF7FF] p-4">
@@ -1022,6 +1137,16 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
           </main>
         </div>
       </div>
+
+      <UserProfileModal
+        userId={selectedUserId}
+        session={session}
+        onClose={() => {
+          setSelectedUserId(null);
+          void loadDirectoryAndFollowStats();
+        }}
+        onRequireAuth={onOpenAuth}
+      />
     </div>
   );
 };

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Edit3, Lock, MapPin, MessageSquare, Send, ShieldCheck, Star, Trash2, User, X } from 'lucide-react';
+import { Check, Edit3, Lock, MapPin, MessageSquare, Send, ShieldCheck, Star, Trash2, User, UserPlus, X } from 'lucide-react';
 import { authFetch } from '../lib/authClient';
+import { UserProfileModal } from './UserProfileModal';
 import {
   addLocalFallbackComment,
   deleteLocalFallbackComment,
@@ -89,8 +90,8 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
     if (toggling) return;
 
     const alreadyStarred = Boolean(localSummary.userLiked || localSummary.userRating);
-    // Stars are permanent once given — never delete or decrement
-    if (alreadyStarred && starValue === undefined) {
+    // Stars are permanent once given — never delete, reduce, or overwrite
+    if (alreadyStarred) {
       return;
     }
 
@@ -198,7 +199,7 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
               : 'Dar estrela permanente'
             : 'Entre com Google para dar estrela'
         }
-        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition-all tabular-nums ${
+        className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-bold transition-all tabular-nums ${
           liked
             ? 'border-amber-300 bg-amber-50 text-amber-900 shadow-2xs cursor-default'
             : 'border-purple-200 bg-[#FAF7FF] text-[#2E1065] hover:border-amber-300 hover:bg-amber-50/70'
@@ -223,7 +224,7 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
         }}
         title="Ver e escrever comentários"
         aria-expanded={commentsExpanded}
-        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition-colors tabular-nums ${
+        className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-bold transition-colors tabular-nums ${
           commentsExpanded
             ? 'border-[#5B21B6] bg-[#5B21B6] text-white'
             : 'border-purple-200 bg-[#FAF7FF] text-[#4C1D95] hover:border-purple-300 hover:bg-purple-50'
@@ -267,6 +268,7 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
   const [editingCommentId, setEditingCommentId] = useState<number | null>(null);
   const [editingText, setEditingText] = useState('');
   const [selectedAuthorCommentId, setSelectedAuthorCommentId] = useState<number | null>(null);
+  const [profileModalUserId, setProfileModalUserId] = useState<number | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
@@ -356,6 +358,13 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
       onRequireAuth();
       return;
     }
+    if (summary.userRating || summary.userLiked) {
+      setFeedbackMsg({
+        ok: true,
+        text: `A sua avaliação permanente (${summary.userRating ?? 5} estrela(s)) já está registada e não pode ser alterada.`,
+      });
+      return;
+    }
     setSavingStar(true);
     setFeedbackMsg(null);
     try {
@@ -365,13 +374,19 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
       });
       const ct = res.headers.get('content-type') || '';
       if (res.ok && ct.includes('application/json')) {
-        const json = (await res.json()) as { summary?: PublicationSummary };
+        const json = (await res.json()) as {
+          summary?: PublicationSummary;
+          alreadyStarred?: boolean;
+          message?: string;
+        };
         if (json.summary) {
           setSummary(json.summary);
           await onEngagementUpdated?.(json.summary);
           setFeedbackMsg({
             ok: true,
-            text: `Avaliação permanente de ${rating} estrela(s) registada na sua conta.`,
+            text:
+              json.message ||
+              `Avaliação permanente de ${rating} estrela(s) registada na sua conta.`,
           });
           void toggleSupabaseStarLike(entityType, entityId, session.user.uid).catch(() => null);
           return;
@@ -549,21 +564,28 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-purple-100/80 pt-2">
             <span className="text-xs font-bold text-[#2E1065]">
-              Avaliar publicação (1 a 5 estrelas):
+              {summary.userRating || summary.userLiked
+                ? `Avaliação permanente (${summary.userRating ?? 5}★):`
+                : 'Avaliar publicação (1 a 5 estrelas):'}
             </span>
             <div className="flex items-center gap-1" role="radiogroup" aria-label="Escolher de 1 a 5 estrelas">
               {[1, 2, 3, 4, 5].map((star) => {
                 const active = star <= displayedStars;
+                const locked = Boolean(summary.userRating || summary.userLiked);
                 return (
                   <button
                     key={star}
                     type="button"
-                    disabled={savingStar}
-                    onMouseEnter={() => setHoverStar(star)}
+                    disabled={savingStar || locked}
+                    onMouseEnter={() => {
+                      if (!locked) setHoverStar(star);
+                    }}
                     onMouseLeave={() => setHoverStar(null)}
                     onClick={() => void handleSelectStars(star)}
                     aria-label={`${star} estrela${star > 1 ? 's' : ''}`}
-                    className="rounded-md p-1 transition-transform hover:scale-110 disabled:opacity-60"
+                    className={`flex h-9 w-9 items-center justify-center rounded-md transition-transform ${
+                      locked ? 'cursor-default' : 'hover:scale-110'
+                    } disabled:opacity-90`}
                   >
                     <Star
                       className={`h-5 w-5 ${
@@ -681,13 +703,18 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
                   <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
-                      onClick={() =>
-                        setSelectedAuthorCommentId((prev) => (prev === c.id ? null : c.id))
-                      }
-                      className="flex items-center gap-2.5 min-w-0 text-left group"
-                      title="Ver perfil da pessoa"
+                      onClick={() => {
+                        const numericUid = Number(c.userId);
+                        if (Number.isInteger(numericUid) && numericUid > 0) {
+                          setProfileModalUserId(numericUid);
+                        } else {
+                          setSelectedAuthorCommentId((prev) => (prev === c.id ? null : c.id));
+                        }
+                      }}
+                      className="flex min-h-[44px] items-center gap-2.5 min-w-0 text-left group cursor-pointer"
+                      title="Ver perfil e seguir utilizador"
                     >
-                      <div className="h-8 w-8 rounded-full overflow-hidden border border-purple-200 bg-purple-100 flex items-center justify-center shrink-0">
+                      <div className="h-9 w-9 rounded-full overflow-hidden border border-purple-200 bg-purple-100 flex items-center justify-center shrink-0">
                         {c.authorAvatar ? (
                           <img
                             src={c.authorAvatar}
@@ -712,6 +739,12 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
                             )}
                             {getRoleDisplayLabel(c.authorRole)}
                           </span>
+                          {Number(c.userId) > 0 && session?.user.id !== Number(c.userId) && (
+                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[#5B21B6] opacity-80 group-hover:opacity-100">
+                              <UserPlus className="h-3 w-3" aria-hidden="true" />
+                              Perfil
+                            </span>
+                          )}
                         </div>
                         <p className="text-[10px] text-stone-400 tabular-nums">
                           {new Date(c.createdAt).toLocaleString('pt-PT', {
@@ -815,6 +848,13 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
           </div>
         )}
       </div>
+
+      <UserProfileModal
+        userId={profileModalUserId}
+        session={session}
+        onClose={() => setProfileModalUserId(null)}
+        onRequireAuth={onRequireAuth}
+      />
     </div>
   );
 };

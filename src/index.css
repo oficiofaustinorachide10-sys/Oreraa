@@ -22,6 +22,49 @@
   font-variant-numeric: tabular-nums;
 }
 
+@keyframes oreraLogoEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.94);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes oreraTextEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes oreraProgressSweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(0%);
+  }
+}
+
+.orera-splash-logo {
+  animation: oreraLogoEnter 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.orera-splash-text {
+  animation: oreraTextEnter 0.75s cubic-bezier(0.22, 1, 0.36, 1) 0.15s both;
+}
+
+.orera-splash-bar {
+  animation: oreraProgressSweep 1.65s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+}
+
 @media print {
   .no-print {
     display: none !important;
@@ -35,3 +78,4 @@
     page-break-inside: avoid;
   }
 }
+

@@ -39,6 +39,7 @@ import {
   suggestions,
   supportingCompanies,
   supportRequests,
+  userFollows,
   users,
 } from './src/db/schema.ts';
 import { ensureSeeded } from './src/db/seed.ts';
@@ -747,6 +748,7 @@ app.get('/api/public/bootstrap', optionalAuth, async (req: AuthRequest, res) => 
         image: g.mediaUrl,
         alt: g.title,
         caption: g.caption,
+        mediaType: g.mediaType || (g.mediaUrl ? 'image' : 'text'),
         createdAt: new Date(g.createdAt).toISOString(),
       }));
     const publicDocs = await db
@@ -823,7 +825,8 @@ app.get('/api/public/bootstrap', optionalAuth, async (req: AuthRequest, res) => 
 
     const [{ value: activeMembersCount }] = await db
       .select({ value: count() })
-      .from(users);
+      .from(users)
+      .where(eq(users.profileCompleted, true));
 
     const viewMap = new Map<string, number>();
     for (const v of allViewRows) {
@@ -905,7 +908,10 @@ app.get('/api/public/bootstrap', optionalAuth, async (req: AuthRequest, res) => 
 app.get('/api/public/stats', async (_req, res) => {
   try {
     await ensureSeeded();
-    const [{ value: activeMembersCount }] = await db.select({ value: count() }).from(users);
+    const [{ value: activeMembersCount }] = await db
+      .select({ value: count() })
+      .from(users)
+      .where(eq(users.profileCompleted, true));
     res.json({ activeMembersCount: Number(activeMembersCount) });
   } catch {
     res.json({ activeMembersCount: 0 });
@@ -1100,25 +1106,44 @@ app.post('/api/publications/:entityType/:entityId/stars', requireAuth, async (re
       return;
     }
 
-    await db
-      .insert(publicationStars)
-      .values({
-        entityType,
-        entityId,
-        userId: req.dbUser!.id,
-        rating,
-      })
-      .onConflictDoUpdate({
-        target: [publicationStars.entityType, publicationStars.entityId, publicationStars.userId],
-        set: {
-          rating,
-          updatedAt: new Date(),
-        },
+    const existingStar = await db
+      .select({ id: publicationStars.id, rating: publicationStars.rating })
+      .from(publicationStars)
+      .where(
+        and(
+          eq(publicationStars.entityType, entityType),
+          eq(publicationStars.entityId, entityId),
+          eq(publicationStars.userId, req.dbUser!.id),
+        ),
+      )
+      .limit(1);
+
+    if (existingStar.length > 0) {
+      const summary = await getPublicationSummary(entityType, entityId, req.dbUser!.id);
+      res.json({
+        summary,
+        permanent: true,
+        alreadyStarred: true,
+        message: 'A sua avaliação em estrelas já está registada permanentemente.',
       });
+      return;
+    }
+
+    await db.insert(publicationStars).values({
+      entityType,
+      entityId,
+      userId: req.dbUser!.id,
+      rating,
+    });
 
     const summary = await getPublicationSummary(entityType, entityId, req.dbUser!.id);
     broadcastRealtime('engagement', { entityType, entityId });
-    res.json({ summary, permanent: true, message: 'Avaliação por estrelas guardada permanentemente.' });
+    res.json({
+      summary,
+      permanent: true,
+      alreadyStarred: false,
+      message: 'Avaliação por estrelas guardada permanentemente.',
+    });
   } catch (error) {
     console.error('Rate publication error:', error);
     res.status(500).json({ error: 'Erro ao atribuir estrela à publicação.' });
@@ -1746,6 +1771,7 @@ app.patch('/api/me/profile', requireAuth, async (req: AuthRequest, res) => {
           }
         : user.notificationPrefs;
 
+    const wasCompleted = Boolean(user.profileCompleted);
     const [updated] = await db
       .update(users)
       .set({
@@ -1774,11 +1800,218 @@ app.patch('/api/me/profile', requireAuth, async (req: AuthRequest, res) => {
       })
       .where(eq(publicationComments.userId, user.id));
 
-    broadcastRealtime('engagement', { action: 'profile-sync', userId: user.id });
+    broadcastRealtime('engagement', {
+      action: wasCompleted ? 'profile-sync' : 'member-registered',
+      userId: user.id,
+    });
     res.json({ user: updated, message: 'Perfil atualizado com sucesso.' });
   } catch (error) {
     console.error('Profile update failed:', error);
     res.status(500).json({ error: 'Erro ao atualizar perfil.' });
+  }
+});
+
+// Public / Authenticated User Directory, Profiles & Follow System
+app.get('/api/users/directory', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    await ensureSeeded();
+    const viewerId = req.dbUser?.id ?? null;
+    const allCompletedUsers = await db
+      .select({
+        id: users.id,
+        displayName: users.displayName,
+        avatarUrl: users.avatarUrl,
+        role: users.role,
+        province: users.province,
+        bio: users.bio,
+        createdAt: users.createdAt,
+      })
+      .from(users)
+      .where(eq(users.profileCompleted, true))
+      .orderBy(desc(users.createdAt));
+
+    const allFollows = await db.select().from(userFollows);
+    const followersMap = new Map<number, number>();
+    const followingMap = new Map<number, number>();
+    const viewerFollowingSet = new Set<number>();
+
+    for (const f of allFollows) {
+      followersMap.set(f.followingId, (followersMap.get(f.followingId) ?? 0) + 1);
+      followingMap.set(f.followerId, (followingMap.get(f.followerId) ?? 0) + 1);
+      if (viewerId && f.followerId === viewerId) {
+        viewerFollowingSet.add(f.followingId);
+      }
+    }
+
+    res.json({
+      users: allCompletedUsers.map((u) => ({
+        id: u.id,
+        displayName: u.displayName,
+        avatarUrl: u.avatarUrl,
+        role: u.role,
+        province: u.province,
+        bio: u.bio,
+        followersCount: followersMap.get(u.id) ?? 0,
+        followingCount: followingMap.get(u.id) ?? 0,
+        isFollowing: viewerFollowingSet.has(u.id),
+        createdAt: new Date(u.createdAt).toISOString(),
+      })),
+    });
+  } catch (error) {
+    console.error('User directory error:', error);
+    res.status(500).json({ error: 'Erro ao carregar utilizadores da comunidade.' });
+  }
+});
+
+app.get('/api/users/:userId/profile', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    await ensureSeeded();
+    const targetId = Number(req.params.userId);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      res.status(400).json({ error: 'Utilizador inválido.' });
+      return;
+    }
+
+    const [target] = await db
+      .select({
+        id: users.id,
+        displayName: users.displayName,
+        avatarUrl: users.avatarUrl,
+        role: users.role,
+        province: users.province,
+        bio: users.bio,
+        createdAt: users.createdAt,
+      })
+      .from(users)
+      .where(eq(users.id, targetId))
+      .limit(1);
+
+    if (!target) {
+      res.status(404).json({ error: 'Utilizador não encontrado.' });
+      return;
+    }
+
+    const [{ value: followersCount }] = await db
+      .select({ value: count() })
+      .from(userFollows)
+      .where(eq(userFollows.followingId, targetId));
+
+    const [{ value: followingCount }] = await db
+      .select({ value: count() })
+      .from(userFollows)
+      .where(eq(userFollows.followerId, targetId));
+
+    let isFollowing = false;
+    if (req.dbUser && req.dbUser.id !== targetId) {
+      const [rel] = await db
+        .select({ id: userFollows.id })
+        .from(userFollows)
+        .where(and(eq(userFollows.followerId, req.dbUser.id), eq(userFollows.followingId, targetId)))
+        .limit(1);
+      isFollowing = Boolean(rel);
+    }
+
+    res.json({
+      profile: {
+        ...target,
+        followersCount: Number(followersCount),
+        followingCount: Number(followingCount),
+        isFollowing,
+        createdAt: new Date(target.createdAt).toISOString(),
+      },
+    });
+  } catch (error) {
+    console.error('Load user public profile error:', error);
+    res.status(500).json({ error: 'Erro ao carregar perfil do utilizador.' });
+  }
+});
+
+app.post('/api/users/:userId/follow', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const followerId = req.dbUser!.id;
+    const followingId = Number(req.params.userId);
+    if (!Number.isInteger(followingId) || followingId <= 0) {
+      res.status(400).json({ error: 'Utilizador inválido.' });
+      return;
+    }
+    if (followerId === followingId) {
+      res.status(400).json({ error: 'Não é possível seguir a sua própria conta.' });
+      return;
+    }
+
+    const [target] = await db
+      .select({ id: users.id, displayName: users.displayName })
+      .from(users)
+      .where(eq(users.id, followingId))
+      .limit(1);
+    if (!target) {
+      res.status(404).json({ error: 'Utilizador não encontrado.' });
+      return;
+    }
+
+    const existing = await db
+      .select({ id: userFollows.id })
+      .from(userFollows)
+      .where(and(eq(userFollows.followerId, followerId), eq(userFollows.followingId, followingId)))
+      .limit(1);
+
+    if (existing.length === 0) {
+      await db.insert(userFollows).values({ followerId, followingId });
+      await db.insert(notifications).values({
+        userId: followingId,
+        title: 'ORERA — Novo seguidor',
+        message: `${req.dbUser!.displayName} começou a seguir o seu perfil na comunidade ORERA.`,
+        type: 'comunidade',
+        targetType: 'profile',
+        targetId: followerId,
+      });
+      broadcastRealtime('notification', { targetType: 'profile', targetId: followingId });
+      broadcastRealtime('engagement', { action: 'follow', targetId: followingId });
+    }
+
+    const [{ value: followersCount }] = await db
+      .select({ value: count() })
+      .from(userFollows)
+      .where(eq(userFollows.followingId, followingId));
+
+    res.json({
+      isFollowing: true,
+      followersCount: Number(followersCount),
+      message: `Agora está a seguir ${target.displayName}.`,
+    });
+  } catch (error) {
+    console.error('Follow user error:', error);
+    res.status(500).json({ error: 'Erro ao seguir utilizador.' });
+  }
+});
+
+app.delete('/api/users/:userId/unfollow', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const followerId = req.dbUser!.id;
+    const followingId = Number(req.params.userId);
+    if (!Number.isInteger(followingId) || followingId <= 0) {
+      res.status(400).json({ error: 'Utilizador inválido.' });
+      return;
+    }
+
+    await db
+      .delete(userFollows)
+      .where(and(eq(userFollows.followerId, followerId), eq(userFollows.followingId, followingId)));
+
+    const [{ value: followersCount }] = await db
+      .select({ value: count() })
+      .from(userFollows)
+      .where(eq(userFollows.followingId, followingId));
+
+    broadcastRealtime('engagement', { action: 'unfollow', targetId: followingId });
+    res.json({
+      isFollowing: false,
+      followersCount: Number(followersCount),
+      message: 'Deixou de seguir este utilizador.',
+    });
+  } catch (error) {
+    console.error('Unfollow user error:', error);
+    res.status(500).json({ error: 'Erro ao deixar de seguir utilizador.' });
   }
 });
 
@@ -2602,7 +2835,7 @@ app.post(
       const indicators = sanitizeText(req.body?.indicators, 1000) || null;
       const results = sanitizeText(req.body?.results, 2000) || null;
       const imageUrl =
-        sanitizeText(req.body?.imageUrl, 500) ||
+        sanitizeImageSource(req.body?.imageUrl) ||
         '/src/assets/images/project_education_girls_1797338954458.jpg';
 
       if (!title || !category || !description || !objectives || !location) {
@@ -2705,20 +2938,30 @@ app.patch(
 app.delete(
   '/api/admin/projects/:id',
   requireAuth,
-  requireRole(ADMIN_ROLES),
+  requireSuperAdmin,
   async (req: AuthRequest, res) => {
     try {
       const id = Number(req.params.id);
+      await db
+        .delete(publicationStars)
+        .where(and(eq(publicationStars.entityType, 'project'), eq(publicationStars.entityId, id)));
+      await db
+        .delete(publicationComments)
+        .where(and(eq(publicationComments.entityType, 'project'), eq(publicationComments.entityId, id)));
+      await db
+        .delete(publicationViews)
+        .where(and(eq(publicationViews.entityType, 'project'), eq(publicationViews.entityId, id)));
       await db.delete(projects).where(eq(projects.id, id));
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'ELIMINAR_PROJETO', 'projects', id);
       await recordRevision({
         entityType: 'project',
         entityId: id,
         action: 'ELIMINAR',
-        summary: `Projecto #${id} eliminado`,
+        summary: `Projecto #${id} eliminado pelo superadministrador`,
         actorEmail: req.dbUser!.email,
         actorRole: req.dbUser!.role,
       });
+      broadcastRealtime('feed', { action: 'delete', entityType: 'project', id });
       res.json({ ok: true });
     } catch (error) {
       console.error('Delete project error:', error);
@@ -2738,22 +2981,23 @@ app.post(
       const category = sanitizeText(req.body?.category, 80) || 'Institucional';
       const excerpt = sanitizeText(req.body?.excerpt, 400);
       const content = sanitizeText(req.body?.content, 8000);
-      const coverImage =
-        sanitizeText(req.body?.coverImage, 500) ||
-        '/src/assets/images/news_leadership_forum_1797338957356.jpg';
+      const coverImage = req.body?.coverImage ? sanitizeImageSource(req.body.coverImage) : null;
 
-      if (!title || !excerpt || !content) {
-        res.status(400).json({ error: 'Título, resumo e conteúdo são obrigatórios.' });
+      if (!title && !coverImage) {
+        res.status(400).json({ error: 'Escreva um texto ou seleccione uma fotografia para publicar.' });
         return;
       }
+
+      const safeTitle = title || 'Publicação ORERA';
+      const safeExcerpt = excerpt || (content ? content.slice(0, 220) : '');
 
       const [created] = await db
         .insert(news)
         .values({
-          title,
-          slug: `${slugify(title)}-${Date.now().toString().slice(-4)}`,
+          title: safeTitle,
+          slug: `${slugify(safeTitle)}-${Date.now().toString().slice(-4)}`,
           category,
-          excerpt,
+          excerpt: safeExcerpt,
           content,
           coverImage,
           authorName: req.dbUser!.displayName,
@@ -2763,7 +3007,7 @@ app.post(
         })
         .returning();
 
-      await logAudit(req.dbUser!.email, req.dbUser!.role, 'PUBLICAR_NOTICIA', 'news', created.id, title);
+      await logAudit(req.dbUser!.email, req.dbUser!.role, 'PUBLICAR_NOTICIA', 'news', created.id, safeTitle);
       await recordRevision({
         entityType: 'news',
         entityId: created.id,
@@ -2777,7 +3021,7 @@ app.post(
         contentType: 'news',
         id: created.id,
         title: created.title,
-        summary: created.excerpt,
+        summary: created.excerpt || created.title,
       });
       broadcastRealtime('feed', { entityType: 'news', id: created.id });
       res.status(201).json({ article: created });
@@ -2791,20 +3035,30 @@ app.post(
 app.delete(
   '/api/admin/news/:id',
   requireAuth,
-  requireRole(EDITORIAL_ROLES),
+  requireSuperAdmin,
   async (req: AuthRequest, res) => {
     try {
       const id = Number(req.params.id);
+      await db
+        .delete(publicationStars)
+        .where(and(eq(publicationStars.entityType, 'news'), eq(publicationStars.entityId, id)));
+      await db
+        .delete(publicationComments)
+        .where(and(eq(publicationComments.entityType, 'news'), eq(publicationComments.entityId, id)));
+      await db
+        .delete(publicationViews)
+        .where(and(eq(publicationViews.entityType, 'news'), eq(publicationViews.entityId, id)));
       await db.delete(news).where(eq(news.id, id));
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'ELIMINAR_NOTICIA', 'news', id);
       await recordRevision({
         entityType: 'news',
         entityId: id,
         action: 'ELIMINAR',
-        summary: `Notícia #${id} eliminada`,
+        summary: `Publicação #${id} eliminada pelo superadministrador`,
         actorEmail: req.dbUser!.email,
         actorRole: req.dbUser!.role,
       });
+      broadcastRealtime('feed', { action: 'delete', entityType: 'news', id });
       res.json({ ok: true });
     } catch (error) {
       console.error('Delete news error:', error);
@@ -2827,6 +3081,7 @@ app.post(
       const eventTime = sanitizeText(req.body?.eventTime, 20) || '10:00';
       const location = sanitizeText(req.body?.location, 180);
       const maxParticipants = req.body?.maxParticipants ? Number(req.body.maxParticipants) : null;
+      const imageUrl = req.body?.imageUrl ? sanitizeImageSource(req.body.imageUrl) : null;
 
       if (!title || !description || !eventDate || !location) {
         res.status(400).json({ error: 'Preencha todos os campos do evento.' });
@@ -2844,7 +3099,7 @@ app.post(
           location,
           maxParticipants,
           status: 'Publicado',
-          imageUrl: '/src/assets/images/news_leadership_forum_1797338957356.jpg',
+          imageUrl,
           isDemo: false,
         })
         .returning();
@@ -2934,6 +3189,41 @@ app.patch(
     } catch (error) {
       console.error('Update event error:', error);
       res.status(500).json({ error: 'Erro ao atualizar evento.' });
+    }
+  },
+);
+
+app.delete(
+  '/api/admin/events/:id',
+  requireAuth,
+  requireSuperAdmin,
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      await db
+        .delete(publicationStars)
+        .where(and(eq(publicationStars.entityType, 'event'), eq(publicationStars.entityId, id)));
+      await db
+        .delete(publicationComments)
+        .where(and(eq(publicationComments.entityType, 'event'), eq(publicationComments.entityId, id)));
+      await db
+        .delete(publicationViews)
+        .where(and(eq(publicationViews.entityType, 'event'), eq(publicationViews.entityId, id)));
+      await db.delete(events).where(eq(events.id, id));
+      await logAudit(req.dbUser!.email, req.dbUser!.role, 'ELIMINAR_EVENTO', 'events', id);
+      await recordRevision({
+        entityType: 'event',
+        entityId: id,
+        action: 'ELIMINAR',
+        summary: `Evento #${id} eliminado pelo superadministrador`,
+        actorEmail: req.dbUser!.email,
+        actorRole: req.dbUser!.role,
+      });
+      broadcastRealtime('feed', { action: 'delete', entityType: 'event', id });
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Delete event error:', error);
+      res.status(500).json({ error: 'Erro ao eliminar evento.' });
     }
   },
 );
@@ -3061,15 +3351,16 @@ app.post(
   requireRole(EDITORIAL_ROLES),
   async (req: AuthRequest, res) => {
     try {
-      const title = sanitizeText(req.body?.title, 160);
+      const rawTitle = sanitizeText(req.body?.title, 160);
       const album = sanitizeText(req.body?.album, 80) || 'Acções Comunitárias';
       const category = sanitizeText(req.body?.category, 80) || 'Comunidade';
       const caption = sanitizeText(req.body?.caption, 300) || '';
       const mediaUrl = sanitizeImageSource(req.body?.mediaUrl);
-      if (!title || !mediaUrl) {
-        res.status(400).json({ error: 'Título e imagem válida são obrigatórios.' });
+      if (!mediaUrl) {
+        res.status(400).json({ error: 'Seleccione uma fotografia válida da galeria do dispositivo.' });
         return;
       }
+      const title = rawTitle || caption || 'Fotografia ORERA';
       const [created] = await db
         .insert(gallery)
         .values({
@@ -3078,7 +3369,7 @@ app.post(
           category,
           mediaType: 'image',
           mediaUrl,
-          caption: caption || title,
+          caption: caption || (rawTitle || ''),
           hasConsent: true,
           isDemo: false,
         })
@@ -3096,13 +3387,13 @@ app.post(
 app.delete(
   '/api/admin/gallery/:id',
   requireAuth,
-  requireRole(ADMIN_ROLES),
+  requireSuperAdmin,
   async (req: AuthRequest, res) => {
     try {
       const id = Number(req.params.id);
       await db.delete(gallery).where(eq(gallery.id, id));
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'REMOVER_GALERIA', 'gallery', id);
-      broadcastRealtime('feed', { entityType: 'gallery', id });
+      broadcastRealtime('feed', { action: 'delete', entityType: 'gallery', id });
       res.json({ ok: true });
     } catch (error) {
       console.error('Delete gallery item error:', error);
@@ -3157,12 +3448,13 @@ app.post(
 app.delete(
   '/api/admin/activities/:id',
   requireAuth,
-  requireRole(ADMIN_ROLES),
+  requireSuperAdmin,
   async (req: AuthRequest, res) => {
     try {
       const id = Number(req.params.id);
       await db.delete(activities).where(eq(activities.id, id));
       await logAudit(req.dbUser!.email, req.dbUser!.role, 'REMOVER_ACTIVIDADE', 'activities', id);
+      broadcastRealtime('feed', { action: 'delete', entityType: 'activity', id });
       res.json({ ok: true });
     } catch (error) {
       console.error('Delete activity error:', error);
@@ -3239,6 +3531,7 @@ app.get(
           image: r.mediaUrl,
           alt: r.title,
           caption: r.caption,
+          mediaType: r.mediaType || (r.mediaUrl ? 'image' : 'text'),
           createdAt: new Date(r.createdAt).toISOString(),
         })),
       });
@@ -3256,25 +3549,29 @@ app.post(
   async (req: AuthRequest, res) => {
     try {
       const safeUrl = sanitizeImageSource(req.body?.image ?? req.body?.mediaUrl);
-      const alt = sanitizeText(req.body?.alt ?? req.body?.title, 200) || 'Fotografia institucional ORERA';
-      const caption = sanitizeText(req.body?.caption, 300) || '';
+      const rawAlt = sanitizeText(req.body?.alt ?? req.body?.title, 200);
+      const caption = sanitizeText(req.body?.caption, 400);
+      const textContent = caption || rawAlt;
 
-      if (!safeUrl) {
+      if (!safeUrl && !textContent) {
         res.status(400).json({
-          error: 'Envie uma imagem válida (JPEG, PNG ou WebP até 3MB) ou um URL HTTPS.',
+          error: 'Adicione uma fotografia da galeria do dispositivo ou escreva um texto para publicar no banner.',
         });
         return;
       }
 
+      const mediaType = safeUrl ? (textContent ? 'text_photo' : 'image') : 'text';
+      const title = rawAlt || caption || 'Banner institucional ORERA';
+
       const [created] = await db
         .insert(gallery)
         .values({
-          title: alt,
+          title,
           album: 'Carrossel Hero',
           category: 'Carrossel Hero',
-          mediaType: 'image',
-          mediaUrl: safeUrl,
-          caption,
+          mediaType,
+          mediaUrl: safeUrl || '',
+          caption: caption || '',
           hasConsent: true,
           isDemo: false,
         })
@@ -3286,8 +3583,9 @@ app.post(
         'ADICIONAR_SLIDE_HERO',
         'gallery',
         created.id,
-        alt,
+        title,
       );
+      broadcastRealtime('feed', { entityType: 'hero_slide', id: created.id });
 
       res.status(201).json({
         slide: {
@@ -3295,13 +3593,14 @@ app.post(
           image: created.mediaUrl,
           alt: created.title,
           caption: created.caption,
+          mediaType: created.mediaType,
           createdAt: new Date(created.createdAt).toISOString(),
         },
-        message: 'Fotografia adicionada ao carrossel da página inicial.',
+        message: 'Publicação adicionada ao banner principal com actualização em tempo real.',
       });
     } catch (error) {
       console.error('Create hero slide error:', error);
-      res.status(500).json({ error: 'Erro ao guardar fotografia no carrossel.' });
+      res.status(500).json({ error: 'Erro ao guardar publicação no banner.' });
     }
   },
 );
@@ -3309,24 +3608,12 @@ app.post(
 app.delete(
   '/api/admin/hero-slides/:id',
   requireAuth,
-  requireRole(EDITORIAL_ROLES),
+  requireSuperAdmin,
   async (req: AuthRequest, res) => {
     try {
       const id = Number(req.params.id);
       if (!Number.isInteger(id) || id <= 0) {
-        res.status(400).json({ error: 'Identificador de imagem inválido.' });
-        return;
-      }
-
-      const currentSlides = await db
-        .select({ id: gallery.id })
-        .from(gallery)
-        .where(eq(gallery.album, 'Carrossel Hero'));
-
-      if (currentSlides.length <= 1) {
-        res.status(400).json({
-          error: 'O carrossel deve manter pelo menos 1 fotografia activa.',
-        });
+        res.status(400).json({ error: 'Identificador de publicação inválido.' });
         return;
       }
 
@@ -3341,11 +3628,197 @@ app.delete(
         'gallery',
         id,
       );
+      broadcastRealtime('feed', { action: 'delete', entityType: 'hero_slide', id });
 
-      res.json({ ok: true, message: 'Fotografia removida do carrossel.' });
+      res.json({ ok: true, message: 'Publicação removida do banner principal.' });
     } catch (error) {
       console.error('Delete hero slide error:', error);
-      res.status(500).json({ error: 'Erro ao remover fotografia do carrossel.' });
+      res.status(500).json({ error: 'Erro ao remover publicação do banner.' });
+    }
+  },
+);
+
+// Superadmin Exclusive 3-Mode Quick Publisher & Universal Delete Any Publication
+app.post(
+  '/api/admin/publications',
+  requireAuth,
+  requireSuperAdmin,
+  async (req: AuthRequest, res) => {
+    try {
+      const modeRaw = sanitizeText(req.body?.mode, 20);
+      const mode = ['text', 'photo', 'text_photo'].includes(modeRaw) ? modeRaw : 'text_photo';
+      const category = sanitizeText(req.body?.category, 80) || 'Comunidade';
+      const rawTitle = sanitizeText(req.body?.title, 180);
+      const rawText = sanitizeText(req.body?.text ?? req.body?.content, 8000);
+      const safeImage = req.body?.imageData ? sanitizeImageSource(req.body.imageData) : null;
+
+      if (mode === 'text' && !rawText && !rawTitle) {
+        res.status(400).json({ error: 'Escreva um texto para publicar.' });
+        return;
+      }
+      if (mode === 'photo' && !safeImage) {
+        res.status(400).json({ error: 'Seleccione uma fotografia válida da galeria do dispositivo.' });
+        return;
+      }
+      if (mode === 'text_photo' && (!safeImage || (!rawText && !rawTitle))) {
+        res.status(400).json({ error: 'Escreva um texto e seleccione uma fotografia para este modo.' });
+        return;
+      }
+
+      const firstLine = rawText.split(/\r?\n/)[0]?.trim() ?? '';
+      const computedTitle =
+        rawTitle ||
+        (firstLine ? firstLine.slice(0, 110) : '') ||
+        (mode === 'photo' ? 'Fotografia ORERA' : 'Publicação ORERA');
+      const computedExcerpt =
+        mode === 'photo'
+          ? ''
+          : rawText
+            ? rawText.slice(0, 220)
+            : rawTitle;
+      const computedContent = mode === 'photo' ? '' : rawText || rawTitle;
+
+      const [created] = await db
+        .insert(news)
+        .values({
+          title: computedTitle,
+          slug: `${slugify(computedTitle)}-${Date.now().toString().slice(-4)}`,
+          category: mode === 'photo' ? 'Fotografia' : category,
+          excerpt: computedExcerpt,
+          content: computedContent,
+          coverImage: mode === 'text' ? null : safeImage,
+          authorName: req.dbUser!.displayName,
+          publishedAt: new Date().toISOString().slice(0, 10),
+          status: 'Publicado',
+          isDemo: false,
+        })
+        .returning();
+
+      if (safeImage) {
+        await db.insert(gallery).values({
+          title: computedTitle,
+          album: 'Publicações ORERA',
+          category,
+          mediaType: 'image',
+          mediaUrl: safeImage,
+          caption: rawText ? rawText.slice(0, 240) : '',
+          hasConsent: true,
+          isDemo: false,
+        });
+      }
+
+      await logAudit(
+        req.dbUser!.email,
+        req.dbUser!.role,
+        'PUBLICACAO_SUPERADMIN',
+        'news',
+        created.id,
+        `Modo: ${mode} · ${computedTitle}`,
+      );
+      await recordRevision({
+        entityType: 'news',
+        entityId: created.id,
+        action: 'PUBLICAR',
+        summary: `Publicação (${mode}) criada pelo superadministrador: ${computedTitle}`,
+        snapshot: { mode, title: computedTitle, hasPhoto: Boolean(safeImage) },
+        actorEmail: req.dbUser!.email,
+        actorRole: req.dbUser!.role,
+      });
+      await dispatchNewContentNotification({
+        contentType: 'news',
+        id: created.id,
+        title: created.title,
+        summary: created.excerpt || 'Nova fotografia publicada no mural oficial ORERA.',
+      });
+      broadcastRealtime('feed', { action: 'create', entityType: 'news', id: created.id });
+
+      res.status(201).json({
+        publication: created,
+        mode,
+        message: 'Publicação divulgada em tempo real para toda a plataforma ORERA.',
+      });
+    } catch (error) {
+      console.error('Superadmin quick publish error:', error);
+      res.status(500).json({ error: 'Erro ao publicar conteúdo.' });
+    }
+  },
+);
+
+app.delete(
+  '/api/admin/publications/:entityType/:id',
+  requireAuth,
+  requireSuperAdmin,
+  async (req: AuthRequest, res) => {
+    try {
+      const entityType = sanitizeText(req.params.entityType, 30);
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Publicação inválida.' });
+        return;
+      }
+
+      const allowed = ['news', 'project', 'event', 'activity', 'announcement', 'gallery'];
+      if (!allowed.includes(entityType)) {
+        res.status(400).json({ error: 'Tipo de publicação não suportado.' });
+        return;
+      }
+
+      if (entityType === 'news' || entityType === 'project' || entityType === 'event') {
+        await db
+          .delete(publicationStars)
+          .where(
+            and(eq(publicationStars.entityType, entityType), eq(publicationStars.entityId, id)),
+          );
+        await db
+          .delete(publicationComments)
+          .where(
+            and(
+              eq(publicationComments.entityType, entityType),
+              eq(publicationComments.entityId, id),
+            ),
+          );
+        await db
+          .delete(publicationViews)
+          .where(
+            and(eq(publicationViews.entityType, entityType), eq(publicationViews.entityId, id)),
+          );
+      }
+
+      if (entityType === 'news') {
+        await db.delete(news).where(eq(news.id, id));
+      } else if (entityType === 'project') {
+        await db.delete(projects).where(eq(projects.id, id));
+      } else if (entityType === 'event') {
+        await db.delete(events).where(eq(events.id, id));
+      } else if (entityType === 'activity') {
+        await db.delete(activities).where(eq(activities.id, id));
+      } else if (entityType === 'announcement') {
+        await db.delete(announcements).where(eq(announcements.id, id));
+      } else if (entityType === 'gallery') {
+        await db.delete(gallery).where(eq(gallery.id, id));
+      }
+
+      await logAudit(
+        req.dbUser!.email,
+        req.dbUser!.role,
+        'ELIMINAR_PUBLICACAO_SUPERADMIN',
+        entityType,
+        id,
+      );
+      await recordRevision({
+        entityType,
+        entityId: id,
+        action: 'ELIMINAR',
+        summary: `Publicação (${entityType} #${id}) eliminada permanentemente pelo superadministrador`,
+        actorEmail: req.dbUser!.email,
+        actorRole: req.dbUser!.role,
+      });
+
+      broadcastRealtime('feed', { action: 'delete', entityType, id });
+      res.json({ ok: true, message: 'Publicação eliminada permanentemente.' });
+    } catch (error) {
+      console.error('Universal delete publication error:', error);
+      res.status(500).json({ error: 'Erro ao eliminar publicação.' });
     }
   },
 );
@@ -3760,31 +4233,46 @@ app.get(
   requireRole(ADMIN_ROLES),
   async (_req: AuthRequest, res) => {
     try {
-      const [allUsers, allNews, allProjects, allEvents, allComments, allStars, allViews, revisions, logs] =
-        await Promise.all([
-          db
-            .select({
-              id: users.id,
-              displayName: users.displayName,
-              email: users.email,
-              role: users.role,
-              profileCompleted: users.profileCompleted,
-              notificationPermissionStatus: users.notificationPermissionStatus,
-              welcomeEmailSent: users.welcomeEmailSent,
-              chatRestrictedUntil: users.chatRestrictedUntil,
-              createdAt: users.createdAt,
-            })
-            .from(users)
-            .orderBy(desc(users.createdAt)),
-          db.select().from(news).orderBy(desc(news.createdAt)),
-          db.select().from(projects).orderBy(desc(projects.createdAt)),
-          db.select().from(events).orderBy(desc(events.createdAt)),
-          db.select().from(publicationComments).orderBy(desc(publicationComments.createdAt)).limit(150),
-          db.select().from(publicationStars).orderBy(desc(publicationStars.updatedAt)).limit(250),
-          db.select().from(publicationViews),
-          db.select().from(contentRevisions).orderBy(desc(contentRevisions.createdAt)).limit(150),
-          db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(150),
-        ]);
+      const [
+        allUsers,
+        allNews,
+        allProjects,
+        allEvents,
+        allActivities,
+        allAnnouncements,
+        allGallery,
+        allComments,
+        allStars,
+        allViews,
+        revisions,
+        logs,
+      ] = await Promise.all([
+        db
+          .select({
+            id: users.id,
+            displayName: users.displayName,
+            email: users.email,
+            role: users.role,
+            profileCompleted: users.profileCompleted,
+            notificationPermissionStatus: users.notificationPermissionStatus,
+            welcomeEmailSent: users.welcomeEmailSent,
+            chatRestrictedUntil: users.chatRestrictedUntil,
+            createdAt: users.createdAt,
+          })
+          .from(users)
+          .orderBy(desc(users.createdAt)),
+        db.select().from(news).orderBy(desc(news.createdAt)),
+        db.select().from(projects).orderBy(desc(projects.createdAt)),
+        db.select().from(events).orderBy(desc(events.createdAt)),
+        db.select().from(activities).orderBy(desc(activities.createdAt)),
+        db.select().from(announcements).orderBy(desc(announcements.createdAt)),
+        db.select().from(gallery).orderBy(desc(gallery.createdAt)),
+        db.select().from(publicationComments).orderBy(desc(publicationComments.createdAt)).limit(150),
+        db.select().from(publicationStars).orderBy(desc(publicationStars.updatedAt)).limit(250),
+        db.select().from(publicationViews),
+        db.select().from(contentRevisions).orderBy(desc(contentRevisions.createdAt)).limit(150),
+        db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(150),
+      ]);
 
       const userById = new Map(allUsers.map((u) => [u.id, u]));
       const enrichedStars = allStars.map((s) => ({
@@ -3799,6 +4287,9 @@ app.get(
           news: allNews,
           projects: allProjects,
           events: allEvents,
+          activities: allActivities,
+          announcements: allAnnouncements,
+          gallery: allGallery,
           views: allViews,
         },
         comments: allComments,

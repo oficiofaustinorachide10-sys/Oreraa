@@ -308,6 +308,20 @@ export interface HeroSlideItem {
   image: string;
   alt: string;
   caption?: string;
+  mediaType?: string;
+}
+
+export interface PublicUserProfile {
+  id: number;
+  displayName: string;
+  avatarUrl: string | null;
+  role: AppRole;
+  province: string | null;
+  bio: string | null;
+  followersCount: number;
+  followingCount: number;
+  isFollowing: boolean;
+  createdAt: string;
 }
 
 export interface DocumentItem {

@@ -542,3 +542,18 @@ export const aiAuditLogs = pgTable('ai_audit_logs', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export const userFollows = pgTable(
+  'user_follows',
+  {
+    id: serial('id').primaryKey(),
+    followerId: integer('follower_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    followingId: integer('following_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('user_follows_unique_idx').on(table.followerId, table.followingId)],
+);
+
