@@ -1,4 +1,4 @@
--- ORERA — Migration 003: Publicações, Banners, Storage (orera-media), Auditoria & Endurecimento RLS
+-- ORERA — Migration 003: Publicações, Banners, Storage (Midia), Auditoria & Endurecimento RLS
 -- Execute este ficheiro no SQL Editor do painel Supabase após as migrations 001 e 002.
 -- Seguro para reexecução (idempotente).
 
@@ -314,58 +314,72 @@ create policy "Utilizador deixa de seguir"
   using (auth.uid() = follower_id);
 
 -- =========================================================================
--- 7. Bucket Supabase Storage: orera-media
+-- 7. Bucket Supabase Storage: Midia
+--    Leitura pública e escrita autenticada (com protecção por proprietário/admin).
 -- =========================================================================
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values (
-  'orera-media',
-  'orera-media',
+  'Midia',
+  'Midia',
   true,
   10485760,
   array['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/heif']
 )
 on conflict (id) do update
 set
+  name = 'Midia',
   public = true,
   file_size_limit = 10485760,
   allowed_mime_types = array['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/heif'];
 
 drop policy if exists "Leitura pública de ficheiros orera-media" on storage.objects;
-create policy "Leitura pública de ficheiros orera-media"
+drop policy if exists "Upload editorial em orera-media" on storage.objects;
+drop policy if exists "Actualização editorial em orera-media" on storage.objects;
+drop policy if exists "Remoção segura em orera-media" on storage.objects;
+
+drop policy if exists "Leitura pública de ficheiros Midia" on storage.objects;
+create policy "Leitura pública de ficheiros Midia"
   on storage.objects for select
   to anon, authenticated
-  using (bucket_id = 'orera-media');
+  using (bucket_id = 'Midia');
 
-drop policy if exists "Upload editorial em orera-media" on storage.objects;
-create policy "Upload editorial em orera-media"
+drop policy if exists "Escrita autenticada em Midia" on storage.objects;
+create policy "Escrita autenticada em Midia"
   on storage.objects for insert
   to authenticated
   with check (
-    bucket_id = 'orera-media'
+    bucket_id = 'Midia'
     and (
       public.is_orera_editorial()
       or (storage.foldername(name))[1] = 'avatars' and (storage.foldername(name))[2] = auth.uid()::text
     )
   );
 
-drop policy if exists "Actualização editorial em orera-media" on storage.objects;
-create policy "Actualização editorial em orera-media"
+drop policy if exists "Actualização segura em Midia" on storage.objects;
+create policy "Actualização segura em Midia"
   on storage.objects for update
   to authenticated
   using (
-    bucket_id = 'orera-media'
+    bucket_id = 'Midia'
+    and (
+      public.is_orera_editorial()
+      or owner = auth.uid()
+    )
+  )
+  with check (
+    bucket_id = 'Midia'
     and (
       public.is_orera_editorial()
       or owner = auth.uid()
     )
   );
 
-drop policy if exists "Remoção segura em orera-media" on storage.objects;
-create policy "Remoção segura em orera-media"
+drop policy if exists "Remoção segura em Midia" on storage.objects;
+create policy "Remoção segura em Midia"
   on storage.objects for delete
   to authenticated
   using (
-    bucket_id = 'orera-media'
+    bucket_id = 'Midia'
     and (
       public.is_orera_superadmin()
       or owner = auth.uid()

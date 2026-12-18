@@ -1,6 +1,6 @@
 import { ensureSupabaseClient, getSupabaseClient } from './supabase';
 
-export const ORERA_MEDIA_BUCKET = 'orera-media';
+export const ORERA_MEDIA_BUCKET = 'Midia';
 export type MediaFolder = 'publications' | 'banners' | 'news' | 'projects' | 'events' | 'gallery' | 'avatars';
 
 export interface MediaUploadResult {

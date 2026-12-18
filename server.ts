@@ -129,7 +129,7 @@ function sanitizeImageSource(value: unknown, maxLen = 8_000_000): string | null 
   return null;
 }
 
-const ORERA_STORAGE_BUCKET = 'orera-media';
+const ORERA_STORAGE_BUCKET = 'Midia';
 
 async function tryUploadDataUrlToSupabaseStorage(
   source: string | null,
