@@ -1,17 +1,36 @@
 import React, { useRef, useState } from 'react';
 import { ImagePlus, RefreshCw, Trash2, UploadCloud } from 'lucide-react';
 
+export interface SelectedPhotoPayload {
+  file: File;
+  blob: Blob;
+  previewUrl: string;
+  mimeType: string;
+  name: string;
+}
+
 interface DevicePhotoPickerProps {
   value: string;
   onChange: (dataUrl: string) => void;
+  onFileSelect?: (payload: SelectedPhotoPayload | null) => void;
   label?: string;
   helperText?: string;
   disabled?: boolean;
 }
 
-async function processDevicePhotoFile(file: File): Promise<string> {
+async function dataUrlToBlob(dataUrl: string, fallbackMime: string): Promise<Blob> {
+  const res = await fetch(dataUrl);
+  const blob = await res.blob();
+  if (blob.type) return blob;
+  return new Blob([blob], { type: fallbackMime || 'image/jpeg' });
+}
+
+async function processDevicePhotoFile(file: File): Promise<SelectedPhotoPayload> {
   if (!file.type.startsWith('image/')) {
     throw new Error('Seleccione um ficheiro de imagem válido da galeria do dispositivo.');
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error('A fotografia seleccionada é demasiado grande (máximo 15 MB).');
   }
 
   const rawDataUrl = await new Promise<string>((resolve, reject) => {
@@ -32,7 +51,7 @@ async function processDevicePhotoFile(file: File): Promise<string> {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Formato de imagem não suportado.'));
+      el.onerror = () => reject(new Error('Formato de imagem não suportado pelo navegador.'));
       el.src = rawDataUrl;
     });
 
@@ -40,8 +59,14 @@ async function processDevicePhotoFile(file: File): Promise<string> {
     let width = img.naturalWidth || img.width;
     let height = img.naturalHeight || img.height;
 
-    if (width <= maxDim && height <= maxDim && rawDataUrl.length < 2_200_000) {
-      return rawDataUrl;
+    if (width <= maxDim && height <= maxDim && file.size < 1_800_000) {
+      return {
+        file,
+        blob: file,
+        previewUrl: rawDataUrl,
+        mimeType: file.type || 'image/jpeg',
+        name: file.name,
+      };
     }
 
     if (width > height && width > maxDim) {
@@ -56,22 +81,53 @@ async function processDevicePhotoFile(file: File): Promise<string> {
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d');
-    if (!ctx) return rawDataUrl;
+    if (!ctx) {
+      return {
+        file,
+        blob: file,
+        previewUrl: rawDataUrl,
+        mimeType: file.type || 'image/jpeg',
+        name: file.name,
+      };
+    }
     ctx.drawImage(img, 0, 0, width, height);
 
     const outputType = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-    const compressed = canvas.toDataURL(outputType, 0.86);
-    return compressed.length < rawDataUrl.length ? compressed : rawDataUrl;
+    const compressed = canvas.toDataURL(outputType, 0.84);
+    if (compressed.length < rawDataUrl.length) {
+      const blob = await dataUrlToBlob(compressed, outputType);
+      return {
+        file,
+        blob,
+        previewUrl: compressed,
+        mimeType: outputType,
+        name: file.name,
+      };
+    }
+    return {
+      file,
+      blob: file,
+      previewUrl: rawDataUrl,
+      mimeType: file.type || 'image/jpeg',
+      name: file.name,
+    };
   } catch {
-    return rawDataUrl;
+    return {
+      file,
+      blob: file,
+      previewUrl: rawDataUrl,
+      mimeType: file.type || 'image/jpeg',
+      name: file.name,
+    };
   }
 }
 
 export const DevicePhotoPicker: React.FC<DevicePhotoPickerProps> = ({
   value,
   onChange,
+  onFileSelect,
   label = 'Fotografia da Galeria do Dispositivo',
-  helperText = 'Abra a galeria do telemóvel ou computador para escolher, pré-visualizar ou substituir uma fotografia.',
+  helperText = 'Seleccione, pré-visualize ou substitua uma imagem directamente da galeria.',
   disabled = false,
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -93,9 +149,10 @@ export const DevicePhotoPicker: React.FC<DevicePhotoPickerProps> = ({
     setProcessing(true);
     setError(null);
     try {
-      const dataUrl = await processDevicePhotoFile(file);
-      setFileName(file.name);
-      onChange(dataUrl);
+      const payload = await processDevicePhotoFile(file);
+      setFileName(payload.name);
+      onChange(payload.previewUrl);
+      onFileSelect?.(payload);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Não foi possível carregar a fotografia.');
     } finally {
@@ -107,6 +164,7 @@ export const DevicePhotoPicker: React.FC<DevicePhotoPickerProps> = ({
     setFileName('');
     setError(null);
     onChange('');
+    onFileSelect?.(null);
   };
 
   return (
@@ -174,7 +232,7 @@ export const DevicePhotoPicker: React.FC<DevicePhotoPickerProps> = ({
               className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-rose-200 bg-white px-4 py-2 text-xs font-bold text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
             >
               <Trash2 className="h-4 w-4" aria-hidden="true" />
-              Cancelar Selecção
+              Remover
             </button>
           </div>
         </div>

@@ -309,6 +309,9 @@ export interface HeroSlideItem {
   alt: string;
   caption?: string;
   mediaType?: string;
+  isActive?: boolean;
+  storagePath?: string;
+  createdAt?: string;
 }
 
 export interface PublicUserProfile {

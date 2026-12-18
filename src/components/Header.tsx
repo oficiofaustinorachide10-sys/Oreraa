@@ -164,24 +164,24 @@ export const Header: React.FC<HeaderProps> = ({
   ];
 
   return (
-    <header className="fixed top-0 inset-x-0 z-40 bg-white shadow-[0_4px_24px_-10px_rgba(76,29,149,0.22)] no-print">
-      <div className="mx-auto flex h-[84px] max-w-[1400px] items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+    <header className="fixed top-0 inset-x-0 z-40 bg-white pt-[env(safe-area-inset-top)] shadow-[0_4px_24px_-10px_rgba(76,29,149,0.22)] no-print">
+      <div className="mx-auto flex h-[64px] lg:h-[84px] max-w-[1400px] items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6 lg:px-8">
         {/* Left: Official ORERA Logo */}
         <button
           type="button"
           onClick={() => handlePublicClick('home')}
-          className="flex items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5B21B6] rounded-xl shrink-0 py-1"
+          className="flex items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5B21B6] rounded-xl shrink-0 py-1"
           aria-label="Página inicial da ORERA"
         >
           <OreraLogo variant="header" />
-          <div className="flex flex-col justify-center leading-none border-l border-purple-200 pl-2.5">
-            <span className="text-[10px] sm:text-[10.5px] font-bold tracking-wider uppercase text-[#4C1D95]">
+          <div className="flex flex-col justify-center leading-none border-l border-purple-200 pl-2 sm:pl-2.5">
+            <span className="hidden sm:block text-[10px] sm:text-[10.5px] font-bold tracking-wider uppercase text-[#4C1D95]">
               Associação Rede de
             </span>
-            <span className="mt-0.5 text-[17px] sm:text-[19px] font-extrabold tracking-tight text-[#3B0764]">
+            <span className="text-[15px] sm:mt-0.5 sm:text-[19px] font-extrabold tracking-tight text-[#3B0764]">
               RAPARIGAS
             </span>
-            <span className="mt-0.5 text-[10px] sm:text-[10.5px] font-semibold tracking-[0.24em] uppercase text-[#4C1D95]">
+            <span className="mt-0.5 text-[9px] sm:text-[10.5px] font-semibold tracking-[0.2em] uppercase text-[#4C1D95]">
               EM ACÇÃO
             </span>
           </div>
@@ -304,7 +304,7 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             onClick={onOpenSearch}
-            className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-purple-200 bg-white text-[#4C1D95] hover:bg-purple-50 transition-colors shrink-0"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-purple-200 bg-white text-[#4C1D95] hover:bg-purple-50 transition-colors shrink-0"
             aria-label="Pesquisar na plataforma"
           >
             <Search className="h-4 w-4" aria-hidden="true" />
@@ -358,7 +358,7 @@ export const Header: React.FC<HeaderProps> = ({
                   {browserPerm === 'default' && (
                     <div className="border-b border-purple-100 bg-purple-50/70 px-4 py-2.5 flex items-center justify-between gap-2">
                       <span className="text-[11px] text-[#3B0764]">
-                        Receber avisos em tempo real no dispositivo?
+                        Receber notificações no dispositivo?
                       </span>
                       <button
                         type="button"
@@ -449,10 +449,12 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             onClick={onOpenSOS}
-            className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#DC2626] to-[#B91C1C] px-3.5 sm:px-4 py-2 text-xs font-semibold text-white shadow-sm hover:from-[#B91C1C] hover:to-[#991B1B] transition-all whitespace-nowrap shrink-0"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-gradient-to-r from-[#DC2626] to-[#B91C1C] px-3 sm:px-4 py-2 text-xs font-semibold text-white shadow-sm hover:from-[#B91C1C] hover:to-[#991B1B] transition-all whitespace-nowrap shrink-0"
+            aria-label="Pedir Socorro"
           >
             <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Pedir Socorro</span>
+            <span className="hidden sm:inline">Pedir Socorro</span>
+            <span className="sm:hidden">SOS</span>
           </button>
 
           {isVerifiedOwnerAdmin && (

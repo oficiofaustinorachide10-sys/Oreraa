@@ -14,7 +14,9 @@ import {
   Clock,
   CreditCard,
   Download,
+  Edit3,
   Eye,
+  EyeOff,
   FileText,
   FolderKanban,
   HeartHandshake,
@@ -46,7 +48,11 @@ import {
 import { authFetch, logOut } from '../lib/authClient';
 import { resolveAssetUrl } from '../lib/assets';
 import { subscribeExpressRealtime } from '../lib/supabaseData';
-import { DevicePhotoPicker } from './DevicePhotoPicker';
+import {
+  fetchWithTimeout,
+  uploadMediaToSupabaseStorage,
+} from '../lib/supabaseMedia';
+import { DevicePhotoPicker, type SelectedPhotoPayload } from './DevicePhotoPicker';
 import type {
   AiAuditLogItem,
   ChatGroupItem,
@@ -413,7 +419,16 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [slideAlt, setSlideAlt] = useState('');
   const [slideCaption, setSlideCaption] = useState('');
   const [slideFileData, setSlideFileData] = useState('');
+  const [slideFilePayload, setSlideFilePayload] = useState<SelectedPhotoPayload | null>(null);
   const [slideUploading, setSlideUploading] = useState(false);
+  const [slideFeedback, setSlideFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+
+  const [editingSlideId, setEditingSlideId] = useState<number | null>(null);
+  const [editSlideAlt, setEditSlideAlt] = useState('');
+  const [editSlideCaption, setEditSlideCaption] = useState('');
+  const [editSlideImageData, setEditSlideImageData] = useState('');
+  const [editSlideFilePayload, setEditSlideFilePayload] = useState<SelectedPhotoPayload | null>(null);
+  const [editSlideSaving, setEditSlideSaving] = useState(false);
 
   // Superadmin 3-Mode Quick Publisher State
   const [pubMode, setPubMode] = useState<'text' | 'photo' | 'text_photo'>('text_photo');
@@ -421,7 +436,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [pubCategory, setPubCategory] = useState('Comunidade');
   const [pubText, setPubText] = useState('');
   const [pubImageData, setPubImageData] = useState('');
+  const [pubFilePayload, setPubFilePayload] = useState<SelectedPhotoPayload | null>(null);
   const [pubSubmitting, setPubSubmitting] = useState(false);
+  const [pubFeedback, setPubFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [contentBusy, setContentBusy] = useState(false);
 
   // Styled Confirmation Modal for Deleting ANY Publication (Superadmin exclusive)
   const [deleteTarget, setDeleteTarget] = useState<{
@@ -836,45 +854,92 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     }
   };
 
+  const resolveImageForSubmit = async (
+    payload: SelectedPhotoPayload | null,
+    fallbackDataUrl: string,
+    folder: 'publications' | 'banners' | 'news' | 'projects' | 'events' | 'gallery',
+  ): Promise<string> => {
+    if (!fallbackDataUrl && !payload) return '';
+    if (payload?.blob) {
+      const uploaded = await uploadMediaToSupabaseStorage(
+        payload.blob,
+        folder,
+        session.user.uid || String(session.user.id),
+      );
+      if (uploaded.ok && uploaded.publicUrl) {
+        return uploaded.publicUrl;
+      }
+    }
+    return fallbackDataUrl;
+  };
+
   const handleQuickPublish = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setPubFeedback(null);
 
     if (pubMode === 'text' && !pubText.trim() && !pubTitle.trim()) {
-      setErrorMsg('Escreva o texto da publicação antes de confirmar.');
+      const msg = 'Escreva o texto da publicação antes de confirmar.';
+      setErrorMsg(msg);
+      setPubFeedback({ kind: 'error', text: msg });
       return;
     }
     if (pubMode === 'photo' && !pubImageData) {
-      setErrorMsg('Seleccione uma fotografia da galeria do dispositivo para publicar.');
+      const msg = 'Seleccione uma fotografia da galeria do dispositivo para publicar.';
+      setErrorMsg(msg);
+      setPubFeedback({ kind: 'error', text: msg });
       return;
     }
     if (pubMode === 'text_photo' && (!pubImageData || (!pubText.trim() && !pubTitle.trim()))) {
-      setErrorMsg('Escreva um texto e seleccione uma fotografia da galeria.');
+      const msg = 'Escreva um texto e seleccione uma fotografia da galeria.';
+      setErrorMsg(msg);
+      setPubFeedback({ kind: 'error', text: msg });
       return;
     }
 
     setPubSubmitting(true);
     try {
-      const res = await authFetch('./api/admin/publications', {
-        method: 'POST',
-        body: JSON.stringify({
-          mode: pubMode,
-          title: pubTitle.trim(),
-          category: pubCategory.trim() || 'Comunidade',
-          text: pubText.trim(),
-          imageData: pubMode === 'text' ? null : pubImageData,
-        }),
-      });
-      const json = await res.json();
+      const finalImage =
+        pubMode === 'text'
+          ? null
+          : await resolveImageForSubmit(pubFilePayload, pubImageData, 'publications');
+
+      const res = await fetchWithTimeout(
+        (signal) =>
+          authFetch('./api/admin/publications', {
+            method: 'POST',
+            signal,
+            body: JSON.stringify({
+              mode: pubMode,
+              title: pubTitle.trim(),
+              category: pubCategory.trim() || 'Comunidade',
+              text: pubText.trim(),
+              imageData: finalImage,
+            }),
+          }),
+        25_000,
+      );
+      const json = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
       if (!res.ok) {
-        setErrorMsg(json.error || 'Erro ao divulgar publicação.');
+        const errText = json.error || 'Não foi possível publicar. Tentar novamente.';
+        setErrorMsg(errText);
+        setPubFeedback({ kind: 'error', text: errText });
         return;
       }
       setPubTitle('');
       setPubText('');
       setPubImageData('');
+      setPubFilePayload(null);
       await Promise.all([loadAllAdmin(), onRefreshPublic()]);
-      showSuccess(json.message || 'Publicação divulgada em tempo real no mural ORERA.');
+      setPubFeedback({ kind: 'success', text: 'Publicação concluída.' });
+      showSuccess('Publicação concluída.');
+    } catch (err) {
+      const errText =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Não foi possível publicar. Tentar novamente.';
+      setErrorMsg(errText);
+      setPubFeedback({ kind: 'error', text: errText });
     } finally {
       setPubSubmitting(false);
     }
@@ -883,44 +948,155 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const handleAddHeroSlide = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setSlideFeedback(null);
     const hasPhoto = slideMode !== 'text' && Boolean(slideFileData);
     const hasText = slideMode !== 'photo' && Boolean(slideCaption.trim() || slideAlt.trim());
 
     if (slideMode === 'photo' && !hasPhoto) {
-      setErrorMsg('Seleccione uma fotografia da galeria do dispositivo para o banner.');
+      const msg = 'Seleccione uma fotografia da galeria do dispositivo para o banner.';
+      setErrorMsg(msg);
+      setSlideFeedback({ kind: 'error', text: msg });
       return;
     }
     if (slideMode === 'text' && !hasText) {
-      setErrorMsg('Escreva o texto para publicar no banner principal.');
+      const msg = 'Escreva o texto para publicar no banner principal.';
+      setErrorMsg(msg);
+      setSlideFeedback({ kind: 'error', text: msg });
       return;
     }
     if (slideMode === 'text_photo' && (!hasPhoto || !hasText)) {
-      setErrorMsg('Seleccione uma fotografia e escreva o texto do banner.');
+      const msg = 'Seleccione uma fotografia e escreva o texto do banner.';
+      setErrorMsg(msg);
+      setSlideFeedback({ kind: 'error', text: msg });
       return;
     }
 
     setSlideUploading(true);
     try {
-      const res = await authFetch('./api/admin/hero-slides', {
-        method: 'POST',
-        body: JSON.stringify({
-          image: slideMode === 'text' ? '' : slideFileData,
-          alt: slideAlt.trim() || slideCaption.trim() || 'Banner ORERA',
-          caption: slideCaption.trim(),
-        }),
-      });
-      const json = await res.json();
+      const finalImage =
+        slideMode === 'text'
+          ? ''
+          : await resolveImageForSubmit(slideFilePayload, slideFileData, 'banners');
+
+      const res = await fetchWithTimeout(
+        (signal) =>
+          authFetch('./api/admin/hero-slides', {
+            method: 'POST',
+            signal,
+            body: JSON.stringify({
+              image: finalImage,
+              alt: slideAlt.trim() || slideCaption.trim() || 'Banner ORERA',
+              caption: slideCaption.trim(),
+              isActive: true,
+            }),
+          }),
+        25_000,
+      );
+      const json = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
       if (!res.ok) {
-        setErrorMsg(json.error || 'Erro ao adicionar publicação ao banner.');
+        const errText = json.error || 'Não foi possível publicar o banner. Tentar novamente.';
+        setErrorMsg(errText);
+        setSlideFeedback({ kind: 'error', text: errText });
         return;
       }
       setSlideAlt('');
       setSlideCaption('');
       setSlideFileData('');
+      setSlideFilePayload(null);
       await Promise.all([loadAllAdmin(), onRefreshPublic()]);
-      showSuccess('Banner principal actualizado em tempo real.');
+      setSlideFeedback({ kind: 'success', text: 'Publicação concluída no banner principal.' });
+      showSuccess('Banner principal actualizado.');
+    } catch (err) {
+      const errText =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Não foi possível publicar o banner. Tentar novamente.';
+      setErrorMsg(errText);
+      setSlideFeedback({ kind: 'error', text: errText });
     } finally {
       setSlideUploading(false);
+    }
+  };
+
+  const handleStartEditSlide = (slide: HeroSlideItem) => {
+    setEditingSlideId(slide.id);
+    setEditSlideAlt(slide.alt || '');
+    setEditSlideCaption(slide.caption || '');
+    setEditSlideImageData(slide.image || '');
+    setEditSlideFilePayload(null);
+    setSlideFeedback(null);
+  };
+
+  const handleSaveEditSlide = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingSlideId) return;
+    setEditSlideSaving(true);
+    setErrorMsg(null);
+    setSlideFeedback(null);
+    try {
+      const finalImage = editSlideFilePayload
+        ? await resolveImageForSubmit(editSlideFilePayload, editSlideImageData, 'banners')
+        : editSlideImageData;
+
+      const res = await fetchWithTimeout(
+        (signal) =>
+          authFetch(`./api/admin/hero-slides/${editingSlideId}`, {
+            method: 'PATCH',
+            signal,
+            body: JSON.stringify({
+              alt: editSlideAlt.trim() || 'Banner ORERA',
+              caption: editSlideCaption.trim(),
+              image: finalImage,
+            }),
+          }),
+        25_000,
+      );
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        const errText = json.error || 'Não foi possível actualizar o banner.';
+        setErrorMsg(errText);
+        setSlideFeedback({ kind: 'error', text: errText });
+        return;
+      }
+      setEditingSlideId(null);
+      setEditSlideFilePayload(null);
+      await Promise.all([loadAllAdmin(), onRefreshPublic()]);
+      setSlideFeedback({ kind: 'success', text: 'Banner actualizado com sucesso.' });
+      showSuccess('Banner actualizado.');
+    } catch (err) {
+      const errText = err instanceof Error ? err.message : 'Não foi possível actualizar o banner.';
+      setErrorMsg(errText);
+      setSlideFeedback({ kind: 'error', text: errText });
+    } finally {
+      setEditSlideSaving(false);
+    }
+  };
+
+  const handleToggleSlideActive = async (slide: HeroSlideItem) => {
+    setErrorMsg(null);
+    setSlideFeedback(null);
+    const nextActive = slide.isActive === false;
+    try {
+      const res = await fetchWithTimeout(
+        (signal) =>
+          authFetch(`./api/admin/hero-slides/${slide.id}`, {
+            method: 'PATCH',
+            signal,
+            body: JSON.stringify({ isActive: nextActive }),
+          }),
+        15_000,
+      );
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        const errText = json.error || 'Não foi possível alterar o estado do banner.';
+        setErrorMsg(errText);
+        setSlideFeedback({ kind: 'error', text: errText });
+        return;
+      }
+      await Promise.all([loadAllAdmin(), onRefreshPublic()]);
+      showSuccess(nextActive ? 'Banner activado.' : 'Banner desactivado.');
+    } catch {
+      setErrorMsg('Não foi possível alterar o estado do banner.');
     }
   };
 
@@ -933,7 +1109,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         deleteTarget.entityType === 'hero_slide'
           ? `./api/admin/hero-slides/${deleteTarget.id}`
           : `./api/admin/publications/${deleteTarget.entityType}/${deleteTarget.id}`;
-      const res = await authFetch(endpoint, { method: 'DELETE' });
+      const res = await fetchWithTimeout(
+        (signal) => authFetch(endpoint, { method: 'DELETE', signal }),
+        20_000,
+      );
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
         setErrorMsg((json as { error?: string }).error || 'Não foi possível eliminar a publicação.');
@@ -941,7 +1120,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       }
       setDeleteTarget(null);
       await Promise.all([loadAllAdmin(), onRefreshPublic()]);
-      showSuccess('Publicação eliminada permanentemente da plataforma.');
+      showSuccess('Publicação eliminada.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Não foi possível eliminar a publicação.',
+      );
     } finally {
       setDeletingPub(false);
     }
@@ -949,66 +1132,114 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('./api/admin/projects', {
-      method: 'POST',
-      body: JSON.stringify({
-        title: projTitle,
-        category: projCat,
-        location: projLocation,
-        description: projDesc,
-        objectives: projObj,
-        status: projStatus,
-        imageUrl: projImageData || undefined,
-      }),
-    });
-    if (res.ok) {
+    setErrorMsg(null);
+    setContentBusy(true);
+    try {
+      const res = await fetchWithTimeout(
+        (signal) =>
+          authFetch('./api/admin/projects', {
+            method: 'POST',
+            signal,
+            body: JSON.stringify({
+              title: projTitle,
+              category: projCat,
+              location: projLocation,
+              description: projDesc,
+              objectives: projObj,
+              status: projStatus,
+              imageUrl: projImageData || undefined,
+            }),
+          }),
+        25_000,
+      );
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setErrorMsg(json.error || 'Não foi possível criar o projecto. Tentar novamente.');
+        return;
+      }
       setProjTitle('');
       setProjLocation('');
       setProjDesc('');
       setProjObj('');
       setProjImageData('');
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
-      showSuccess('Projecto criado e registado no histórico.');
+      showSuccess('Publicação concluída.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Não foi possível criar o projecto. Tentar novamente.',
+      );
+    } finally {
+      setContentBusy(false);
     }
   };
 
   const handleCreateNews = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('./api/admin/news', {
-      method: 'POST',
-      body: JSON.stringify({
-        title: newsTitle,
-        category: newsCat,
-        excerpt: newsExcerpt,
-        content: newsContent,
-        coverImage: newsCoverData || null,
-      }),
-    });
-    if (res.ok) {
+    setErrorMsg(null);
+    setContentBusy(true);
+    try {
+      const res = await fetchWithTimeout(
+        (signal) =>
+          authFetch('./api/admin/news', {
+            method: 'POST',
+            signal,
+            body: JSON.stringify({
+              title: newsTitle,
+              category: newsCat,
+              excerpt: newsExcerpt,
+              content: newsContent,
+              coverImage: newsCoverData || null,
+            }),
+          }),
+        25_000,
+      );
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setErrorMsg(json.error || 'Não foi possível publicar a notícia. Tentar novamente.');
+        return;
+      }
       setNewsTitle('');
       setNewsExcerpt('');
       setNewsContent('');
       setNewsCoverData('');
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
-      showSuccess('Notícia publicada e registada no histórico.');
+      showSuccess('Publicação concluída.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Não foi possível publicar a notícia. Tentar novamente.',
+      );
+    } finally {
+      setContentBusy(false);
     }
   };
 
   const handleCreateEvent = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('./api/admin/events', {
-      method: 'POST',
-      body: JSON.stringify({
-        title: evTitle,
-        eventDate: evDate,
-        eventTime: evTime,
-        location: evLoc,
-        maxParticipants: evMax ? Number(evMax) : null,
-        description: evDesc,
-        imageUrl: evImageData || null,
-      }),
-    });
-    if (res.ok) {
+    setErrorMsg(null);
+    setContentBusy(true);
+    try {
+      const res = await fetchWithTimeout(
+        (signal) =>
+          authFetch('./api/admin/events', {
+            method: 'POST',
+            signal,
+            body: JSON.stringify({
+              title: evTitle,
+              eventDate: evDate,
+              eventTime: evTime,
+              location: evLoc,
+              maxParticipants: evMax ? Number(evMax) : null,
+              description: evDesc,
+              imageUrl: evImageData || null,
+            }),
+          }),
+        25_000,
+      );
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setErrorMsg(json.error || 'Não foi possível publicar o evento. Tentar novamente.');
+        return;
+      }
       setEvTitle('');
       setEvDate('');
       setEvLoc('');
@@ -1016,7 +1247,13 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       setEvDesc('');
       setEvImageData('');
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
-      showSuccess('Evento publicado e registado.');
+      showSuccess('Evento publicado.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Não foi possível publicar o evento. Tentar novamente.',
+      );
+    } finally {
+      setContentBusy(false);
     }
   };
 
@@ -1041,30 +1278,45 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
   const handleCreateGalleryItem = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg(null);
     if (!galUrl) {
       setErrorMsg('Seleccione uma fotografia da galeria do dispositivo.');
       return;
     }
-    const res = await authFetch('./api/admin/gallery', {
-      method: 'POST',
-      body: JSON.stringify({
-        title: galTitle,
-        album: galAlbum,
-        category: galCat,
-        mediaUrl: galUrl,
-        caption: galCaption,
-      }),
-    });
-    const json = await res.json();
-    if (!res.ok) {
-      setErrorMsg(json.error || 'Erro ao publicar fotografia na galeria.');
-      return;
+    setContentBusy(true);
+    try {
+      const res = await fetchWithTimeout(
+        (signal) =>
+          authFetch('./api/admin/gallery', {
+            method: 'POST',
+            signal,
+            body: JSON.stringify({
+              title: galTitle,
+              album: galAlbum,
+              category: galCat,
+              mediaUrl: galUrl,
+              caption: galCaption,
+            }),
+          }),
+        25_000,
+      );
+      const json = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        setErrorMsg(json.error || 'Não foi possível publicar na galeria. Tentar novamente.');
+        return;
+      }
+      setGalTitle('');
+      setGalUrl('');
+      setGalCaption('');
+      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+      showSuccess('Fotografia publicada na galeria.');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Não foi possível publicar na galeria. Tentar novamente.',
+      );
+    } finally {
+      setContentBusy(false);
     }
-    setGalTitle('');
-    setGalUrl('');
-    setGalCaption('');
-    await Promise.all([onRefreshPublic(), loadAllAdmin()]);
-    showSuccess('Fotografia publicada na galeria.');
   };
 
   const handleCreateActivity = async (e: React.FormEvent) => {
@@ -1414,7 +1666,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   };
 
   return (
-    <div className="pt-[84px] min-h-screen bg-[#F5F4F8]">
+    <div className="pt-[64px] lg:pt-[84px] pb-24 lg:pb-0 min-h-screen bg-[#F5F4F8]">
       {/* Top Admin Header with Verified Admin Profile & Live Date/Time */}
       <div className="border-b border-stone-200 bg-white no-print">
         <div className="mx-auto flex max-w-[1400px] flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:px-6 lg:px-8">
@@ -2500,35 +2752,54 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     <DevicePhotoPicker
                       value={pubImageData}
                       onChange={setPubImageData}
+                      onFileSelect={setPubFilePayload}
                       label="Fotografia da Galeria do Dispositivo"
                       helperText={
                         pubMode === 'photo'
-                          ? 'Pode publicar apenas a fotografia seleccionada sem necessitar de escrever texto.'
-                          : 'Seleccione uma fotografia da galeria do seu dispositivo para acompanhar o texto.'
+                          ? 'Seleccione uma fotografia da galeria para publicar.'
+                          : 'Seleccione uma fotografia da galeria para acompanhar o texto.'
                       }
+                      disabled={pubSubmitting}
                     />
+                  )}
+
+                  {pubFeedback && (
+                    <div
+                      role="status"
+                      className={`rounded-xl border px-4 py-3 text-xs font-semibold ${
+                        pubFeedback.kind === 'success'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                          : 'border-rose-200 bg-rose-50 text-rose-800'
+                      }`}
+                    >
+                      {pubFeedback.text}
+                    </div>
                   )}
 
                   <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-purple-100">
                     {(pubTitle || pubText || pubImageData) && (
                       <button
                         type="button"
+                        disabled={pubSubmitting}
                         onClick={() => {
                           setPubTitle('');
                           setPubText('');
                           setPubImageData('');
+                          setPubFilePayload(null);
+                          setPubFeedback(null);
                         }}
-                        className="min-h-[44px] rounded-full border border-stone-300 px-5 py-2 text-xs font-bold text-stone-700 hover:bg-stone-50"
+                        className="min-h-[44px] rounded-full border border-stone-300 px-5 py-2 text-xs font-bold text-stone-700 hover:bg-stone-50 disabled:opacity-60"
                       >
-                        Cancelar
+                        Limpar
                       </button>
                     )}
                     <button
                       type="submit"
                       disabled={pubSubmitting}
-                      className="min-h-[44px] rounded-full bg-gradient-to-r from-[#5B21B6] to-[#4C1D95] px-6 py-2.5 text-xs font-extrabold uppercase tracking-wider text-white shadow-sm hover:from-[#4C1D95] hover:to-[#3B0764] disabled:opacity-60"
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-gradient-to-r from-[#5B21B6] to-[#4C1D95] px-6 py-2.5 text-xs font-extrabold uppercase tracking-wider text-white shadow-sm hover:from-[#4C1D95] hover:to-[#3B0764] disabled:opacity-60"
                     >
-                      {pubSubmitting ? 'A publicar...' : 'Confirmar Publicação'}
+                      {pubSubmitting && <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                      {pubSubmitting ? 'A publicar...' : 'Publicar'}
                     </button>
                   </div>
                 </form>
@@ -2660,7 +2931,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     onChange={setEvImageData}
                     label="Fotografia do Evento (opcional — Galeria do Dispositivo)"
                   />
-                  <button type="submit" className="min-h-[44px] rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white">Publicar Evento</button>
+                  <button type="submit" disabled={contentBusy} className="min-h-[44px] rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-60">
+                    {contentBusy ? 'A publicar...' : 'Publicar Evento'}
+                  </button>
                 </form>
 
                 <div className="rounded-xl border border-stone-200 bg-white p-6 divide-y divide-stone-100">
@@ -2772,9 +3045,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
               <div className="space-y-6">
                 <form onSubmit={handleAddHeroSlide} className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
                   <div>
-                    <h2 className="text-lg font-semibold text-stone-950">Banner Principal da Página Inicial (10s)</h2>
+                    <h2 className="text-lg font-semibold text-stone-950">Banner Principal</h2>
                     <p className="text-xs text-stone-500 mt-0.5">
-                      Publique apenas fotografia, apenas texto institucional ou texto acompanhado de fotografia no carrossel do banner inicial.
+                      Publique fotografia, texto institucional ou texto com fotografia no carrossel inicial.
                     </p>
                   </div>
 
@@ -2803,7 +3076,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     <DevicePhotoPicker
                       value={slideFileData}
                       onChange={setSlideFileData}
+                      onFileSelect={setSlideFilePayload}
                       label="Fotografia do Banner (Galeria do Dispositivo)"
+                      disabled={slideUploading}
                     />
                   )}
 
@@ -2813,67 +3088,209 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                         type="text"
                         value={slideAlt}
                         onChange={(e) => setSlideAlt(e.target.value)}
-                        placeholder="Título ou destaque do banner"
-                        className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                        placeholder="Título do banner"
+                        className="w-full rounded-lg border border-stone-300 px-3 py-2.5 text-sm"
                       />
                       <textarea
                         rows={2}
                         value={slideCaption}
                         onChange={(e) => setSlideCaption(e.target.value)}
-                        placeholder="Texto ou legenda exibida no banner..."
-                        className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm"
+                        placeholder="Legenda ou texto exibido no banner..."
+                        className="w-full rounded-lg border border-stone-300 px-3 py-2.5 text-sm"
                       />
+                    </div>
+                  )}
+
+                  {slideFeedback && (
+                    <div
+                      role="status"
+                      className={`rounded-xl border px-4 py-3 text-xs font-semibold ${
+                        slideFeedback.kind === 'success'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                          : 'border-rose-200 bg-rose-50 text-rose-800'
+                      }`}
+                    >
+                      {slideFeedback.text}
                     </div>
                   )}
 
                   <button
                     type="submit"
                     disabled={slideUploading}
-                    className="min-h-[44px] rounded-full bg-[#4C1D95] px-6 py-2.5 text-xs font-bold text-white hover:bg-[#3B0764] disabled:opacity-50"
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[#4C1D95] px-6 py-2.5 text-xs font-bold text-white hover:bg-[#3B0764] disabled:opacity-50"
                   >
-                    {slideUploading ? 'A publicar...' : 'Publicar no Banner Principal'}
+                    {slideUploading && <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                    {slideUploading ? 'A publicar...' : 'Publicar no Banner'}
                   </button>
                 </form>
 
-                <div className="rounded-xl border border-stone-200 bg-white p-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {heroSlides.map((slide, index) => (
-                    <div key={slide.id} className="overflow-hidden rounded-xl border border-stone-200 bg-[#FAF9FC]">
-                      {slide.image ? (
-                        <img src={resolveAssetUrl(slide.image)} alt={slide.alt} className="aspect-[16/9] w-full object-cover" />
-                      ) : (
-                        <div className="aspect-[16/9] w-full bg-gradient-to-br from-[#2E1065] via-[#4C1D95] to-[#5B21B6] p-5 flex flex-col justify-center text-white">
-                          <p className="text-xs font-bold uppercase tracking-wider text-purple-200">Banner em Texto</p>
-                          <p className="mt-1 font-serif text-base font-bold line-clamp-2">{slide.alt}</p>
-                          {slide.caption && <p className="mt-1 text-xs text-purple-100 line-clamp-2">{slide.caption}</p>}
-                        </div>
-                      )}
-                      <div className="flex items-center justify-between gap-3 p-3">
-                        <div className="min-w-0">
-                          <p className="truncate text-xs font-semibold text-stone-800">#{index + 1} · {slide.alt}</p>
-                          {slide.caption && (
-                            <p className="truncate text-[11px] text-stone-500">{slide.caption}</p>
-                          )}
-                        </div>
-                        {isSuperAdmin && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDeleteTarget({
-                                entityType: 'hero_slide',
-                                id: slide.id,
-                                title: slide.alt,
-                                meta: `Banner Principal #${index + 1}`,
-                              })
-                            }
-                            className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 shrink-0"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            Eliminar
-                          </button>
-                        )}
-                      </div>
+                {editingSlideId !== null && (
+                  <form
+                    onSubmit={handleSaveEditSlide}
+                    className="rounded-xl border border-purple-300 bg-[#FAF7FF] p-5 space-y-4"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-[#2E1065]">
+                        Editar Banner #{editingSlideId}
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => setEditingSlideId(null)}
+                        className="rounded-full p-1.5 text-stone-500 hover:bg-purple-100"
+                        aria-label="Cancelar edição"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
                     </div>
-                  ))}
+                    <input
+                      type="text"
+                      value={editSlideAlt}
+                      onChange={(e) => setEditSlideAlt(e.target.value)}
+                      placeholder="Título do banner"
+                      className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm"
+                    />
+                    <textarea
+                      rows={2}
+                      value={editSlideCaption}
+                      onChange={(e) => setEditSlideCaption(e.target.value)}
+                      placeholder="Legenda ou texto"
+                      className="w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm"
+                    />
+                    <DevicePhotoPicker
+                      value={editSlideImageData}
+                      onChange={setEditSlideImageData}
+                      onFileSelect={setEditSlideFilePayload}
+                      label="Substituir Fotografia (opcional)"
+                      disabled={editSlideSaving}
+                    />
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingSlideId(null)}
+                        className="min-h-[44px] rounded-full border border-stone-300 bg-white px-4 py-2 text-xs font-bold text-stone-700"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={editSlideSaving}
+                        className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[#4C1D95] px-5 py-2 text-xs font-bold text-white disabled:opacity-60"
+                      >
+                        {editSlideSaving ? 'A guardar...' : 'Guardar Alterações'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                <div className="rounded-xl border border-stone-200 bg-white p-4 sm:p-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {heroSlides.length === 0 ? (
+                    <p className="col-span-full py-6 text-center text-xs text-stone-500">
+                      Ainda sem banners publicados.
+                    </p>
+                  ) : (
+                    heroSlides.map((slide, index) => {
+                      const active = slide.isActive !== false;
+                      return (
+                        <div
+                          key={slide.id}
+                          className={`overflow-hidden rounded-xl border bg-[#FAF9FC] ${
+                            active ? 'border-stone-200' : 'border-amber-200 opacity-80'
+                          }`}
+                        >
+                          {slide.image ? (
+                            <img
+                              src={resolveAssetUrl(slide.image)}
+                              alt={slide.alt}
+                              loading="lazy"
+                              className="aspect-[16/9] w-full object-cover"
+                            />
+                          ) : (
+                            <div className="aspect-[16/9] w-full bg-gradient-to-br from-[#2E1065] via-[#4C1D95] to-[#5B21B6] p-5 flex flex-col justify-center text-white">
+                              <p className="text-[10px] font-bold uppercase tracking-wider text-purple-200">
+                                Texto Institucional
+                              </p>
+                              <p className="mt-1 font-serif text-base font-bold line-clamp-2">
+                                {slide.alt}
+                              </p>
+                              {slide.caption && (
+                                <p className="mt-1 text-xs text-purple-100 line-clamp-2">
+                                  {slide.caption}
+                                </p>
+                              )}
+                            </div>
+                          )}
+                          <div className="space-y-3 p-3.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="truncate text-xs font-semibold text-stone-900">
+                                  #{index + 1} · {slide.alt}
+                                </p>
+                                {slide.caption && (
+                                  <p className="truncate text-[11px] text-stone-500">
+                                    {slide.caption}
+                                  </p>
+                                )}
+                              </div>
+                              <span
+                                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                  active
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                    : 'bg-amber-50 text-amber-800 border border-amber-200'
+                                }`}
+                              >
+                                {active ? 'Activo' : 'Inactivo'}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleSlideActive(slide)}
+                                className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50"
+                              >
+                                {active ? (
+                                  <>
+                                    <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                                    Ocultar
+                                  </>
+                                ) : (
+                                  <>
+                                    <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                                    Activar
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleStartEditSlide(slide)}
+                                className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-purple-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#4C1D95] hover:bg-purple-50"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                                Editar
+                              </button>
+                              {isSuperAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDeleteTarget({
+                                      entityType: 'hero_slide',
+                                      id: slide.id,
+                                      title: slide.alt,
+                                      meta: `Banner Principal #${index + 1}`,
+                                    })
+                                  }
+                                  className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 ml-auto"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                  Eliminar
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
                 </div>
               </div>
             )}

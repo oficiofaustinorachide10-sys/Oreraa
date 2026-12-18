@@ -163,6 +163,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
   const [lightboxImage, setLightboxImage] = useState<LightboxImageItem | null>(null);
   const [expandedCardCommentsKey, setExpandedCardCommentsKey] = useState<string | null>(null);
   const [summaryOverrides, setSummaryOverrides] = useState<Record<string, PublicationSummary>>({});
+  const [feedVisibleCount, setFeedVisibleCount] = useState<number>(6);
   const viewedInSessionRef = useRef<Set<string>>(new Set());
 
   // Reset optimistic overrides whenever the authenticated user changes
@@ -389,11 +390,17 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     return items;
   }, [data.activities, data.events, data.news, data.projects, formatFeedDateTime]);
 
-  const visibleFeedItems = useMemo(() => {
-    if (feedCategory === 'all') return unifiedFeedItems.slice(0, 8);
+  const filteredFeedItems = useMemo(() => {
+    if (feedCategory === 'all') return unifiedFeedItems;
     if (feedCategory === 'companies' || feedCategory === 'entities') return [];
     return unifiedFeedItems.filter((item) => item.kind === feedCategory);
   }, [feedCategory, unifiedFeedItems]);
+
+  const visibleFeedItems = useMemo(
+    () => filteredFeedItems.slice(0, feedVisibleCount),
+    [filteredFeedItems, feedVisibleCount],
+  );
+  const hasMoreFeedItems = filteredFeedItems.length > feedVisibleCount;
 
   const getSummary = useCallback(
     (entityType: PublicationEntityType, entityId: number, base?: PublicationSummary): PublicationSummary => {
@@ -702,9 +709,9 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
   );
 
   return (
-    <div className="pt-[84px] bg-white">
+    <div className="pt-[64px] lg:pt-[84px] pb-24 lg:pb-0 bg-white">
       {portalNotice && (
-        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-2xl border border-purple-200 bg-[#2E1065] px-4 py-3 text-xs sm:text-sm font-semibold text-white shadow-xl">
+        <div className="fixed bottom-20 lg:bottom-5 right-4 lg:right-5 z-50 flex items-center gap-2 rounded-2xl border border-purple-200 bg-[#2E1065] px-4 py-3 text-xs sm:text-sm font-semibold text-white shadow-xl">
           <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-300" aria-hidden="true" />
           <span>{portalNotice}</span>
         </div>
@@ -1170,25 +1177,16 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
             </section>
           )}
 
-          {/* UNIFIED CHRONOLOGICAL REAL-TIME FEED WITH COLLAPSIBLE CATEGORIES */}
-          <section className="border-b border-purple-100 bg-white py-12 sm:py-16">
+          {/* INSTITUTIONAL FEED */}
+          <section className="border-b border-purple-100 bg-white py-10 sm:py-14">
             <div className="mx-auto max-w-[1380px] px-4 sm:px-6 lg:px-8">
-              <div className="flex flex-col gap-4 border-b border-purple-100 pb-6 md:flex-row md:items-end md:justify-between">
-                <div>
-                  <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-bold text-emerald-800">
-                    <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
-                    <span>Actualizações em Tempo Real</span>
-                  </div>
-                  <h2 className="mt-2 font-serif text-2xl font-bold text-[#2E1065] sm:text-3xl">
-                    Feed em Tempo Real da ORERA
-                  </h2>
-                  <p className="mt-1 text-sm text-stone-600">
-                    Todas as novas notícias, projectos, eventos e actividades aparecem aqui por ordem cronológica, organizados por categorias.
-                  </p>
-                </div>
+              <div className="flex flex-col gap-3 border-b border-purple-100 pb-5 sm:flex-row sm:items-center sm:justify-between">
+                <h2 className="font-serif text-2xl font-bold text-[#2E1065] sm:text-3xl">
+                  Publicações
+                </h2>
 
-                <div className="flex items-center gap-2 self-start md:self-auto rounded-xl border border-purple-100 bg-[#FAF7FF] px-3.5 py-2 text-xs font-semibold text-[#4C1D95] tabular-nums">
-                  <Clock className="h-4 w-4 text-[#5B21B6]" aria-hidden="true" />
+                <div className="inline-flex items-center gap-2 self-start sm:self-auto rounded-xl border border-purple-100 bg-[#FAF7FF] px-3 py-1.5 text-xs font-semibold text-[#4C1D95] tabular-nums">
+                  <Clock className="h-3.5 w-3.5 text-[#5B21B6]" aria-hidden="true" />
                   <span>
                     {feedNow.toLocaleDateString('pt-PT', {
                       day: '2-digit',
@@ -1219,9 +1217,10 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                     type="button"
                     onClick={() => {
                       setFeedCategory(cat.id);
+                      setFeedVisibleCount(6);
                       setShowMoreCategories(false);
                     }}
-                    className={`rounded-full px-4 py-2 text-xs font-bold transition-colors ${
+                    className={`min-h-[40px] rounded-full px-4 py-2 text-xs font-bold transition-colors ${
                       feedCategory === cat.id
                         ? 'bg-[#4C1D95] text-white shadow-xs'
                         : 'border border-purple-200 bg-white text-[#2E1065] hover:bg-purple-50'
@@ -1605,6 +1604,18 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                 </div>
               )}
 
+              {feedCategory !== 'companies' && feedCategory !== 'entities' && hasMoreFeedItems && (
+                <div className="mt-8 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setFeedVisibleCount((prev) => prev + 6)}
+                    className="min-h-[46px] rounded-full border border-purple-300 bg-white px-7 py-2.5 text-xs font-bold text-[#4C1D95] hover:bg-purple-50 transition-colors"
+                  >
+                    Ver mais publicações ({filteredFeedItems.length - feedVisibleCount})
+                  </button>
+                </div>
+              )}
+
               {/* Feed-End Official Mobile App Download Block */}
               {!isInstalled && (
                 <div className="mt-10 rounded-3xl border border-purple-200 bg-gradient-to-br from-[#FAF7FF] via-white to-purple-50/70 p-6 sm:p-7 shadow-[0_14px_34px_-18px_rgba(76,29,149,0.25)]">
@@ -1613,6 +1624,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                       <img
                         src={resolveAssetUrl('assets/aistudio/IMG_20261217_165149_ee4e5934.jpg')}
                         alt="Aplicação Oficial ORERA"
+                        loading="lazy"
                         className="h-14 w-14 rounded-2xl border border-purple-200 bg-white object-contain p-1 shadow-xs shrink-0"
                       />
                       <div>
@@ -1620,7 +1632,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                           Descarregar Aplicação Oficial ORERA
                         </h3>
                         <p className="mt-1 text-xs sm:text-sm text-stone-600">
-                          Acompanhe as publicações, receba alertas em tempo real e participe na
+                          Acompanhe as publicações, receba notificações e participe na
                           comunidade directamente no seu telemóvel.
                         </p>
                       </div>
@@ -2261,7 +2273,6 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                       <div>
                         <p className="text-xs font-semibold text-[#5B21B6]">
                           {ev.category} · Estado: {ev.status}
-                          {ev.isDemo ? ' · Demonstração' : ''}
                         </p>
                         <h2 className="mt-2 font-serif text-xl font-bold text-[#2E1065]">
                           {ev.title}

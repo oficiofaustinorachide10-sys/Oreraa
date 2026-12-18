@@ -378,7 +378,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
     : '';
 
   return (
-    <div className="pt-[84px] min-h-screen bg-[#F8F7FB]">
+    <div className="pt-[64px] lg:pt-[84px] pb-24 lg:pb-0 min-h-screen bg-[#F8F7FB]">
       {/* Workspace Top Bar */}
       <div className="border-b border-stone-200 bg-white no-print">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">

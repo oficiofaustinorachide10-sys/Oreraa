@@ -22,6 +22,7 @@ import {
   subscribeGlobalEngagementRealtime,
   syncSupabaseProfile,
 } from './lib/supabaseData';
+import { subscribePublicationsAndBannersRealtime } from './lib/supabaseMedia';
 import { AdminWelcomeScreen } from './components/AdminWelcomeScreen';
 import { AdminWorkspace } from './components/AdminWorkspace';
 import { AuthModal } from './components/AuthModal';
@@ -30,6 +31,7 @@ import { DistributionGate } from './components/DistributionGate';
 import { Footer } from './components/Footer';
 import { Header, type PublicPage, type WorkspaceArea } from './components/Header';
 import { MemberWorkspace, type MemberTab } from './components/MemberWorkspace';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   ProfileOnboardingModal,
@@ -596,8 +598,8 @@ export default function App() {
                   ? `Superadministrador autenticado: ${resolvedDisplayName}`
                   : `Bem-vindo(a) de volta, ${resolvedDisplayName}!`,
                 ownerAdmin
-                  ? 'Acesso exclusivo total às funções administrativas, monitorização e ORERA AI activado.'
-                  : 'A sua conta está sincronizada em tempo real na aplicação ORERA.',
+                  ? 'Acesso completo à administração e gestão institucional activado.'
+                  : 'Sessão iniciada com sucesso.',
                 resolvedAvatar,
               );
               if (ownerAdmin && !mergedSession.needsAdminWelcome) {
@@ -826,6 +828,9 @@ export default function App() {
     const unsubEngagement = subscribeGlobalEngagementRealtime(() => {
       void fetchPublicBootstrap(uid);
     });
+    const unsubMedia = subscribePublicationsAndBannersRealtime(() => {
+      void fetchPublicBootstrap(uid);
+    });
     const unsubSse = subscribeExpressRealtime((evt) => {
       if (evt.topic === 'feed' || evt.topic === 'engagement') {
         void fetchPublicBootstrap(uid);
@@ -837,6 +842,7 @@ export default function App() {
     return () => {
       unsubMembers();
       unsubEngagement();
+      unsubMedia();
       unsubSse();
     };
   }, [
@@ -846,6 +852,51 @@ export default function App() {
     refreshActiveMembersCount,
     refreshNotifications,
   ]);
+
+  // Android hardware / browser back button handling inside mobile app runtime
+  useEffect(() => {
+    if (!isMobileAppRuntime || typeof window === 'undefined') return;
+    const isSubView =
+      sosOpen ||
+      authOpen ||
+      searchOpen ||
+      Boolean(verifyToken) ||
+      activeArea !== 'public' ||
+      activePublicPage !== 'home';
+
+    if (isSubView && !window.history.state?.oreraNav) {
+      window.history.pushState({ oreraNav: true }, '');
+    }
+
+    const onPopState = () => {
+      if (sosOpen) {
+        setSosOpen(false);
+        return;
+      }
+      if (searchOpen) {
+        setSearchOpen(false);
+        return;
+      }
+      if (authOpen) {
+        setAuthOpen(false);
+        return;
+      }
+      if (verifyToken) {
+        setVerifyToken(null);
+        return;
+      }
+      if (activeArea !== 'public') {
+        setActiveArea('public');
+        return;
+      }
+      if (activePublicPage !== 'home') {
+        setActivePublicPage('home');
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [isMobileAppRuntime, sosOpen, authOpen, searchOpen, verifyToken, activeArea, activePublicPage]);
 
   // If opened inside the installed app with ?auth=google, launch direct redirect login automatically
   useEffect(() => {
@@ -1103,13 +1154,33 @@ export default function App() {
       </div>
 
       {activeArea === 'public' && (
-        <Footer
-          settings={publicData.settings}
-          onNavigatePublic={setActivePublicPage}
-          onOpenSOS={() => setSosOpen(true)}
-          onOpenAuth={() => setAuthOpen(true)}
-        />
+        <div className="hidden lg:block">
+          <Footer
+            settings={publicData.settings}
+            onNavigatePublic={setActivePublicPage}
+            onOpenSOS={() => setSosOpen(true)}
+            onOpenAuth={() => setAuthOpen(true)}
+          />
+        </div>
       )}
+
+      <MobileBottomNav
+        activeArea={activeArea}
+        activePublicPage={activePublicPage}
+        memberTab={memberInitialTab}
+        session={session}
+        unreadCount={unreadCount}
+        onNavigatePublic={setActivePublicPage}
+        onSelectArea={(area) => {
+          setMemberInitialTab('overview');
+          setActiveArea(area);
+        }}
+        onOpenMemberTab={(tab) => {
+          setMemberInitialTab(tab);
+          setActiveArea('member');
+        }}
+        onOpenAuth={() => setAuthOpen(true)}
+      />
 
       <SOSModal isOpen={sosOpen} onClose={() => setSosOpen(false)} />
 

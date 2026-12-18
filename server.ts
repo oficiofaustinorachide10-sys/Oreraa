@@ -106,12 +106,12 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function sanitizeImageSource(value: unknown, maxLen = 4_500_000): string | null {
+function sanitizeImageSource(value: unknown, maxLen = 8_000_000): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > maxLen) return null;
   if (
-    /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)
+    /^data:image\/(jpeg|jpg|png|webp|gif|heic|heif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)
   ) {
     return trimmed;
   }
@@ -127,6 +127,75 @@ function sanitizeImageSource(value: unknown, maxLen = 4_500_000): string | null 
     return null;
   }
   return null;
+}
+
+const ORERA_STORAGE_BUCKET = 'orera-media';
+
+async function tryUploadDataUrlToSupabaseStorage(
+  source: string | null,
+  folder: string,
+): Promise<string | null> {
+  if (!source) return null;
+  if (!source.startsWith('data:image/')) return source;
+
+  const sbUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!sbUrl || !serviceKey) return source;
+
+  const match = source.match(/^data:image\/(jpeg|jpg|png|webp|gif|heic|heif);base64,([A-Za-z0-9+/=]+)$/i);
+  if (!match) return source;
+
+  const extRaw = match[1].toLowerCase();
+  const ext = extRaw === 'jpeg' ? 'jpg' : extRaw;
+  const contentType = `image/${extRaw === 'jpg' ? 'jpeg' : extRaw}`;
+  const buffer = Buffer.from(match[2], 'base64');
+  const safeFolder = folder.replace(/[^a-z0-9_-]/gi, '').toLowerCase() || 'media';
+  const objectPath = `${safeFolder}/${Date.now()}-${Math.random().toString(36).slice(2, 10)}.${ext}`;
+
+  try {
+    const uploadRes = await fetch(`${sbUrl}/storage/v1/object/${ORERA_STORAGE_BUCKET}/${objectPath}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${serviceKey}`,
+        apikey: serviceKey,
+        'Content-Type': contentType,
+        'x-upsert': 'false',
+      },
+      body: buffer,
+    });
+    if (!uploadRes.ok) {
+      return source;
+    }
+    return `${sbUrl}/storage/v1/object/public/${ORERA_STORAGE_BUCKET}/${objectPath}`;
+  } catch {
+    return source;
+  }
+}
+
+async function tryDeleteSupabaseStorageByUrl(url: string | null | undefined): Promise<void> {
+  if (!url) return;
+  const marker = `/storage/v1/object/public/${ORERA_STORAGE_BUCKET}/`;
+  const idx = url.indexOf(marker);
+  if (idx === -1) return;
+
+  const sbUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!sbUrl || !serviceKey) return;
+
+  const objectPath = url.slice(idx + marker.length).split('?')[0];
+  if (!objectPath) return;
+
+  try {
+    await fetch(`${sbUrl}/storage/v1/object/${ORERA_STORAGE_BUCKET}/${objectPath}`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${serviceKey}`,
+        apikey: serviceKey,
+      },
+    });
+  } catch {
+    // Non-fatal cleanup
+  }
 }
 
 function slugify(input: string): string {
@@ -749,6 +818,7 @@ app.get('/api/public/bootstrap', optionalAuth, async (req: AuthRequest, res) => 
         alt: g.title,
         caption: g.caption,
         mediaType: g.mediaType || (g.mediaUrl ? 'image' : 'text'),
+        isActive: g.hasConsent,
         createdAt: new Date(g.createdAt).toISOString(),
       }));
     const publicDocs = await db
@@ -3532,6 +3602,7 @@ app.get(
           alt: r.title,
           caption: r.caption,
           mediaType: r.mediaType || (r.mediaUrl ? 'image' : 'text'),
+          isActive: r.hasConsent,
           createdAt: new Date(r.createdAt).toISOString(),
         })),
       });
@@ -3548,19 +3619,20 @@ app.post(
   requireRole(EDITORIAL_ROLES),
   async (req: AuthRequest, res) => {
     try {
-      const safeUrl = sanitizeImageSource(req.body?.image ?? req.body?.mediaUrl);
+      const sanitizedInputUrl = sanitizeImageSource(req.body?.image ?? req.body?.mediaUrl);
       const rawAlt = sanitizeText(req.body?.alt ?? req.body?.title, 200);
       const caption = sanitizeText(req.body?.caption, 400);
       const textContent = caption || rawAlt;
 
-      if (!safeUrl && !textContent) {
+      if (!sanitizedInputUrl && !textContent) {
         res.status(400).json({
           error: 'Adicione uma fotografia da galeria do dispositivo ou escreva um texto para publicar no banner.',
         });
         return;
       }
 
-      const mediaType = safeUrl ? (textContent ? 'text_photo' : 'image') : 'text';
+      const storedUrl = await tryUploadDataUrlToSupabaseStorage(sanitizedInputUrl, 'banners');
+      const mediaType = storedUrl ? (textContent ? 'text_photo' : 'image') : 'text';
       const title = rawAlt || caption || 'Banner institucional ORERA';
 
       const [created] = await db
@@ -3570,9 +3642,9 @@ app.post(
           album: 'Carrossel Hero',
           category: 'Carrossel Hero',
           mediaType,
-          mediaUrl: safeUrl || '',
+          mediaUrl: storedUrl || '',
           caption: caption || '',
-          hasConsent: true,
+          hasConsent: req.body?.isActive !== false,
           isDemo: false,
         })
         .returning();
@@ -3594,13 +3666,107 @@ app.post(
           alt: created.title,
           caption: created.caption,
           mediaType: created.mediaType,
+          isActive: created.hasConsent,
           createdAt: new Date(created.createdAt).toISOString(),
         },
-        message: 'Publicação adicionada ao banner principal com actualização em tempo real.',
+        message: 'Publicação adicionada ao banner principal.',
       });
     } catch (error) {
       console.error('Create hero slide error:', error);
-      res.status(500).json({ error: 'Erro ao guardar publicação no banner.' });
+      res.status(500).json({ error: 'Não foi possível guardar o banner. Tente novamente.' });
+    }
+  },
+);
+
+app.patch(
+  '/api/admin/hero-slides/:id',
+  requireAuth,
+  requireRole(EDITORIAL_ROLES),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Identificador de banner inválido.' });
+        return;
+      }
+
+      const [existing] = await db
+        .select()
+        .from(gallery)
+        .where(and(eq(gallery.id, id), eq(gallery.album, 'Carrossel Hero')));
+      if (!existing) {
+        res.status(404).json({ error: 'Banner não encontrado.' });
+        return;
+      }
+
+      const updates: Partial<typeof gallery.$inferInsert> = {};
+      if (req.body?.alt !== undefined || req.body?.title !== undefined) {
+        const nextTitle = sanitizeText(req.body?.alt ?? req.body?.title, 200);
+        if (nextTitle) updates.title = nextTitle;
+      }
+      if (req.body?.caption !== undefined) {
+        updates.caption = sanitizeText(req.body?.caption, 400);
+      }
+      if (typeof req.body?.isActive === 'boolean') {
+        updates.hasConsent = req.body.isActive;
+      }
+      if (req.body?.image !== undefined || req.body?.mediaUrl !== undefined) {
+        const incoming = req.body?.image ?? req.body?.mediaUrl;
+        if (incoming === '' || incoming === null) {
+          if (existing.mediaUrl) {
+            await tryDeleteSupabaseStorageByUrl(existing.mediaUrl);
+          }
+          updates.mediaUrl = '';
+        } else {
+          const sanitized = sanitizeImageSource(incoming);
+          if (!sanitized) {
+            res.status(400).json({ error: 'Formato de imagem inválido.' });
+            return;
+          }
+          const storedUrl = await tryUploadDataUrlToSupabaseStorage(sanitized, 'banners');
+          if (existing.mediaUrl && existing.mediaUrl !== storedUrl) {
+            await tryDeleteSupabaseStorageByUrl(existing.mediaUrl);
+          }
+          updates.mediaUrl = storedUrl || '';
+        }
+      }
+
+      const nextMediaUrl = updates.mediaUrl !== undefined ? updates.mediaUrl : existing.mediaUrl;
+      const nextCaption = updates.caption !== undefined ? updates.caption : existing.caption;
+      const nextTitle = updates.title !== undefined ? updates.title : existing.title;
+      updates.mediaType = nextMediaUrl ? (nextCaption || nextTitle ? 'text_photo' : 'image') : 'text';
+
+      const [updated] = await db
+        .update(gallery)
+        .set(updates)
+        .where(and(eq(gallery.id, id), eq(gallery.album, 'Carrossel Hero')))
+        .returning();
+
+      await logAudit(
+        req.dbUser!.email,
+        req.dbUser!.role,
+        'ACTUALIZAR_SLIDE_HERO',
+        'gallery',
+        id,
+        updated.title,
+      );
+      broadcastRealtime('feed', { action: 'update', entityType: 'hero_slide', id });
+
+      res.json({
+        slide: {
+          id: updated.id,
+          image: updated.mediaUrl,
+          alt: updated.title,
+          caption: updated.caption,
+          mediaType: updated.mediaType,
+          isActive: updated.hasConsent,
+          createdAt: new Date(updated.createdAt).toISOString(),
+        },
+        message: 'Banner actualizado com sucesso.',
+      });
+    } catch (error) {
+      console.error('Update hero slide error:', error);
+      res.status(500).json({ error: 'Não foi possível actualizar o banner.' });
     }
   },
 );
@@ -3617,9 +3783,18 @@ app.delete(
         return;
       }
 
+      const [existing] = await db
+        .select()
+        .from(gallery)
+        .where(and(eq(gallery.id, id), eq(gallery.album, 'Carrossel Hero')));
+
       await db
         .delete(gallery)
         .where(and(eq(gallery.id, id), eq(gallery.album, 'Carrossel Hero')));
+
+      if (existing?.mediaUrl) {
+        await tryDeleteSupabaseStorageByUrl(existing.mediaUrl);
+      }
 
       await logAudit(
         req.dbUser!.email,
@@ -3630,10 +3805,10 @@ app.delete(
       );
       broadcastRealtime('feed', { action: 'delete', entityType: 'hero_slide', id });
 
-      res.json({ ok: true, message: 'Publicação removida do banner principal.' });
+      res.json({ ok: true, message: 'Banner eliminado.' });
     } catch (error) {
       console.error('Delete hero slide error:', error);
-      res.status(500).json({ error: 'Erro ao remover publicação do banner.' });
+      res.status(500).json({ error: 'Não foi possível remover o banner.' });
     }
   },
 );
@@ -3650,7 +3825,10 @@ app.post(
       const category = sanitizeText(req.body?.category, 80) || 'Comunidade';
       const rawTitle = sanitizeText(req.body?.title, 180);
       const rawText = sanitizeText(req.body?.text ?? req.body?.content, 8000);
-      const safeImage = req.body?.imageData ? sanitizeImageSource(req.body.imageData) : null;
+      const rawImageInput = req.body?.imageUrl ?? req.body?.imageData;
+      const sanitizedImage = rawImageInput ? sanitizeImageSource(rawImageInput) : null;
+      const safeImage =
+        mode === 'text' ? null : await tryUploadDataUrlToSupabaseStorage(sanitizedImage, 'publications');
 
       if (mode === 'text' && !rawText && !rawTitle) {
         res.status(400).json({ error: 'Escreva um texto para publicar.' });
@@ -3735,11 +3913,11 @@ app.post(
       res.status(201).json({
         publication: created,
         mode,
-        message: 'Publicação divulgada em tempo real para toda a plataforma ORERA.',
+        message: 'Publicação concluída.',
       });
     } catch (error) {
       console.error('Superadmin quick publish error:', error);
-      res.status(500).json({ error: 'Erro ao publicar conteúdo.' });
+      res.status(500).json({ error: 'Não foi possível publicar. Tentar novamente.' });
     }
   },
 );
@@ -3761,6 +3939,21 @@ app.delete(
       if (!allowed.includes(entityType)) {
         res.status(400).json({ error: 'Tipo de publicação não suportado.' });
         return;
+      }
+
+      let mediaToDelete: string | null = null;
+      if (entityType === 'news') {
+        const [row] = await db.select().from(news).where(eq(news.id, id));
+        mediaToDelete = row?.coverImage ?? null;
+      } else if (entityType === 'project') {
+        const [row] = await db.select().from(projects).where(eq(projects.id, id));
+        mediaToDelete = row?.imageUrl ?? null;
+      } else if (entityType === 'event') {
+        const [row] = await db.select().from(events).where(eq(events.id, id));
+        mediaToDelete = row?.imageUrl ?? null;
+      } else if (entityType === 'gallery') {
+        const [row] = await db.select().from(gallery).where(eq(gallery.id, id));
+        mediaToDelete = row?.mediaUrl ?? null;
       }
 
       if (entityType === 'news' || entityType === 'project' || entityType === 'event') {
@@ -3796,6 +3989,10 @@ app.delete(
         await db.delete(announcements).where(eq(announcements.id, id));
       } else if (entityType === 'gallery') {
         await db.delete(gallery).where(eq(gallery.id, id));
+      }
+
+      if (mediaToDelete) {
+        await tryDeleteSupabaseStorageByUrl(mediaToDelete);
       }
 
       await logAudit(
