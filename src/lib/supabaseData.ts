@@ -390,19 +390,27 @@ export function subscribeActiveMembersRealtime(onUpdate: () => void): () => void
 
   void ensureSupabaseClient().then((sb) => {
     if (!active || !sb) return;
-    const channel = sb
-      .channel('orera-active-members-count')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'profiles' },
-        () => {
-          onUpdate();
-        },
-      )
-      .subscribe();
-    cleanup = () => {
-      void sb.removeChannel(channel);
-    };
+    try {
+      const channel = sb
+        .channel(`orera-active-members-count-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'profiles' },
+          () => {
+            onUpdate();
+          },
+        )
+        .subscribe();
+      cleanup = () => {
+        try {
+          void sb.removeChannel(channel);
+        } catch {
+          // Ignore cleanup errors
+        }
+      };
+    } catch (err) {
+      console.warn('Realtime subscription warning (active members):', err);
+    }
   });
 
   return () => {
@@ -759,28 +767,36 @@ export function subscribeGlobalEngagementRealtime(onUpdate: () => void): () => v
 
   void ensureSupabaseClient().then((sb) => {
     if (!active || !sb) return;
-    const channel = sb
-      .channel('orera-global-engagement')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'publication_likes' },
-        () => onUpdate(),
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'publication_comments' },
-        () => onUpdate(),
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'publication_views' },
-        () => onUpdate(),
-      )
-      .subscribe();
+    try {
+      const channel = sb
+        .channel(`orera-global-engagement-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'publication_likes' },
+          () => onUpdate(),
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'publication_comments' },
+          () => onUpdate(),
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'publication_views' },
+          () => onUpdate(),
+        )
+        .subscribe();
 
-    cleanup = () => {
-      void sb.removeChannel(channel);
-    };
+      cleanup = () => {
+        try {
+          void sb.removeChannel(channel);
+        } catch {
+          // Ignore cleanup errors
+        }
+      };
+    } catch (err) {
+      console.warn('Realtime subscription warning (global engagement):', err);
+    }
   });
 
   return () => {

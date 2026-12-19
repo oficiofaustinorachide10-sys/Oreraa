@@ -135,9 +135,11 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
     void loadMessages(activeGroupId);
 
     const sb = getSupabaseClient();
-    const channel = sb
-      ? sb
-          .channel(`orera_chat_group_${activeGroupId}`)
+    let channel: ReturnType<NonNullable<typeof sb>['channel']> | null = null;
+    if (sb) {
+      try {
+        channel = sb
+          .channel(`orera_chat_group_${activeGroupId}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`)
           .on(
             'postgres_changes',
             {
@@ -150,8 +152,12 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
               void loadMessages(activeGroupId);
             },
           )
-          .subscribe()
-      : null;
+          .subscribe();
+      } catch (err) {
+        console.warn('Realtime subscription warning (chat group):', err);
+        channel = null;
+      }
+    }
 
     const interval = window.setInterval(() => {
       void loadMessages(activeGroupId);
@@ -159,7 +165,11 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
     return () => {
       window.clearInterval(interval);
       if (sb && channel) {
-        void sb.removeChannel(channel);
+        try {
+          void sb.removeChannel(channel);
+        } catch {
+          // Ignore cleanup errors
+        }
       }
     };
   }, [activeGroupId, loadMessages]);

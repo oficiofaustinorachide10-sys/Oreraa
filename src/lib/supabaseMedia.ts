@@ -771,21 +771,36 @@ export async function deleteSupabaseBanner(
   }
 }
 
+let rtChannelCounter = 0;
+
 export function subscribePublicationsAndBannersRealtime(onChange: () => void): () => void {
   const sb = getSupabaseClient();
   if (!sb) return () => {};
 
-  const channel = sb
-    .channel('orera-publications-banners-rt')
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'publications' }, () => {
-      onChange();
-    })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'banners' }, () => {
-      onChange();
-    })
-    .subscribe();
+  const channelName = `orera-publications-banners-rt-${++rtChannelCounter}-${Math.random().toString(36).slice(2, 7)}`;
+  let channel: ReturnType<typeof sb.channel> | null = null;
+  try {
+    channel = sb
+      .channel(channelName)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'publications' }, () => {
+        onChange();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'banners' }, () => {
+        onChange();
+      })
+      .subscribe();
+  } catch (err) {
+    console.warn('Realtime subscription warning (publications/banners):', err);
+    return () => {};
+  }
 
   return () => {
-    void sb.removeChannel(channel);
+    if (channel) {
+      try {
+        void sb.removeChannel(channel);
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
   };
 }
