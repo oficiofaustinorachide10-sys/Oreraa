@@ -3,6 +3,20 @@ import { ensureSupabaseClient, getSupabaseClient } from './supabase';
 export const ORERA_MEDIA_BUCKET = 'Midia';
 export type MediaFolder = 'publications' | 'banners' | 'news' | 'projects' | 'events' | 'gallery' | 'avatars';
 
+export interface DiagnosticInfo {
+  stage: string;
+  endpoint?: string;
+  httpStatus?: number;
+  code?: string;
+  message: string;
+  details?: string;
+  hint?: string;
+  bucket?: string;
+  path?: string;
+  table?: string;
+  timestamp: string;
+}
+
 export interface MediaUploadResult {
   ok: boolean;
   publicUrl?: string;
@@ -10,6 +24,7 @@ export interface MediaUploadResult {
   mimeType?: string;
   size?: number;
   error?: string;
+  diagnostics?: DiagnosticInfo;
 }
 
 export interface SupabasePublicationRow {
@@ -50,6 +65,215 @@ export interface OperationResult<T = unknown> {
   ok: boolean;
   data?: T;
   error?: string;
+  diagnostics?: DiagnosticInfo;
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function sanitizeDiagnosticString(value: unknown, maxLen = 400): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g, '[JWT_REDACTED]')
+    .trim();
+  if (!trimmed) return undefined;
+  return trimmed.slice(0, maxLen);
+}
+
+export function formatSupabaseError(
+  error: unknown,
+  context: {
+    stage: string;
+    bucket?: string;
+    path?: string;
+    table?: string;
+    endpoint?: string;
+    fallbackMessage: string;
+  },
+): DiagnosticInfo {
+  const errObj =
+    typeof error === 'object' && error !== null
+      ? (error as {
+          message?: unknown;
+          code?: unknown;
+          status?: unknown;
+          statusCode?: unknown;
+          details?: unknown;
+          hint?: unknown;
+          name?: unknown;
+        })
+      : {};
+
+  const rawStatus = errObj.status ?? errObj.statusCode;
+  const httpStatus =
+    typeof rawStatus === 'number'
+      ? rawStatus
+      : typeof rawStatus === 'string' && /^\d+$/.test(rawStatus)
+        ? Number(rawStatus)
+        : undefined;
+
+  const code = sanitizeDiagnosticString(errObj.code ?? errObj.name, 80);
+  const rawMessage =
+    sanitizeDiagnosticString(errObj.message, 320) ??
+    (error instanceof Error ? sanitizeDiagnosticString(error.message, 320) : undefined);
+  const details = sanitizeDiagnosticString(errObj.details, 320);
+  const hint = sanitizeDiagnosticString(errObj.hint, 320);
+
+  let message = rawMessage || context.fallbackMessage;
+  if (code === '42501') {
+    message = `Permissão negada no Supabase (${context.table || context.bucket || 'recurso'}).`;
+  } else if (code === 'PGRST205') {
+    message = `Tabela inexistente no Supabase (${context.table || 'desconhecida'}).`;
+  } else if (rawMessage && /row-level security/i.test(rawMessage)) {
+    message = `Bloqueado pela política RLS do Supabase (${context.table || context.bucket || 'recurso'}).`;
+  } else if (rawMessage && /bucket not found|NoSuchBucket/i.test(rawMessage)) {
+    message = `Bucket de armazenamento "${context.bucket || ORERA_MEDIA_BUCKET}" não encontrado (verifique maiúsculas/minúsculas).`;
+  }
+
+  return {
+    stage: context.stage,
+    endpoint: context.endpoint,
+    httpStatus,
+    code,
+    message,
+    details: details ?? (rawMessage && rawMessage !== message ? rawMessage : undefined),
+    hint,
+    bucket: context.bucket,
+    path: context.path,
+    table: context.table,
+    timestamp: nowIso(),
+  };
+}
+
+export function formatDiagnosticText(diag: DiagnosticInfo): string {
+  const lines: string[] = [];
+  lines.push(`Etapa: ${diag.stage}`);
+  if (diag.endpoint) lines.push(`Recurso/Endpoint: ${diag.endpoint}`);
+  if (diag.bucket) lines.push(`Bucket: ${diag.bucket}`);
+  if (diag.table) lines.push(`Tabela: ${diag.table}`);
+  if (diag.path) lines.push(`Caminho: ${diag.path}`);
+  if (diag.httpStatus !== undefined) lines.push(`Estado HTTP: ${diag.httpStatus}`);
+  if (diag.code) lines.push(`Código: ${diag.code}`);
+  lines.push(`Mensagem: ${diag.message}`);
+  if (diag.details) lines.push(`Detalhe: ${diag.details}`);
+  if (diag.hint) lines.push(`Sugestão: ${diag.hint}`);
+  lines.push(`Hora: ${diag.timestamp}`);
+  return lines.join('\n');
+}
+
+export async function parseApiErrorResponse(
+  res: Response,
+  endpoint: string,
+  stage: string,
+  fallbackMessage: string,
+): Promise<DiagnosticInfo> {
+  const contentType = res.headers.get('content-type') || '';
+  const httpStatus = res.status;
+
+  if (contentType.includes('application/json')) {
+    const json = (await res.json().catch(() => ({}))) as {
+      error?: unknown;
+      message?: unknown;
+      code?: unknown;
+      details?: unknown;
+      detail?: unknown;
+      hint?: unknown;
+      stage?: unknown;
+    };
+
+    const rawMsg =
+      sanitizeDiagnosticString(json.error, 320) ??
+      sanitizeDiagnosticString(json.message, 320);
+
+    let message = rawMsg || fallbackMessage;
+    let hint = sanitizeDiagnosticString(json.hint, 320);
+
+    if (httpStatus === 401 && !hint) {
+      hint = 'Sessão expirada ou ausente. Volte a iniciar sessão com a conta Google autorizada.';
+    } else if (httpStatus === 403 && !hint) {
+      hint = 'A sua conta não tem permissão para executar esta acção (requer Superadministrador/equipa editorial).';
+    } else if (httpStatus === 413 && !hint) {
+      hint = 'A imagem ou pedido excedeu o tamanho máximo aceite pelo servidor.';
+    }
+
+    return {
+      stage: sanitizeDiagnosticString(json.stage, 80) || stage,
+      endpoint,
+      httpStatus,
+      code: sanitizeDiagnosticString(json.code, 80) || `HTTP_${httpStatus}`,
+      message,
+      details: sanitizeDiagnosticString(json.details ?? json.detail, 320),
+      hint,
+      timestamp: nowIso(),
+    };
+  }
+
+  const rawText = await res.text().catch(() => '');
+  const looksLikeHtml = /<!doctype html|<html/i.test(rawText);
+
+  if (looksLikeHtml || httpStatus === 404) {
+    return {
+      stage,
+      endpoint,
+      httpStatus,
+      code: looksLikeHtml ? 'NON_JSON_HTML' : `HTTP_${httpStatus}`,
+      message: `O servidor não devolveu resposta JSON para ${endpoint} (HTTP ${httpStatus}).`,
+      details: looksLikeHtml
+        ? 'Foi recebida uma página HTML em vez da API. Este ambiente pode estar publicado como site estático (ex.: GitHub Pages / APK sem servidor Node).'
+        : sanitizeDiagnosticString(rawText, 240),
+      hint: 'Verifique se a aplicação está ligada ao servidor backend (Node/Express) ou se as políticas/tabelas do Supabase estão configuradas.',
+      timestamp: nowIso(),
+    };
+  }
+
+  return {
+    stage,
+    endpoint,
+    httpStatus,
+    code: `HTTP_${httpStatus}`,
+    message: fallbackMessage,
+    details: sanitizeDiagnosticString(rawText, 280),
+    hint: `Tipo de resposta inesperado: ${contentType || 'desconhecido'}.`,
+    timestamp: nowIso(),
+  };
+}
+
+export function buildExceptionDiagnostic(
+  err: unknown,
+  endpoint: string,
+  stage: string,
+  fallbackMessage: string,
+): DiagnosticInfo {
+  const message =
+    err instanceof Error && err.message
+      ? sanitizeDiagnosticString(err.message, 320) || fallbackMessage
+      : fallbackMessage;
+  const isAuthMissing = /iniciar sessão/i.test(message);
+  const isTimeout = /tempo limite|demasiado tempo|abort/i.test(message);
+  const isNetwork = /failed to fetch|networkerror|load failed/i.test(message);
+
+  return {
+    stage,
+    endpoint,
+    code: isAuthMissing
+      ? 'AUTH_MISSING'
+      : isTimeout
+        ? 'TIMEOUT'
+        : isNetwork
+          ? 'NETWORK_ERROR'
+          : 'CLIENT_ERROR',
+    message,
+    hint: isAuthMissing
+      ? 'Inicie sessão novamente com a conta Google autorizada.'
+      : isTimeout
+        ? 'Verifique a ligação à internet e tente reduzir o tamanho da imagem.'
+        : isNetwork
+          ? 'Sem comunicação com o servidor. Confirme se há internet e se a API está activa.'
+          : undefined,
+    timestamp: nowIso(),
+  };
 }
 
 /**
@@ -84,10 +308,12 @@ function extensionFromMime(mimeType: string): string {
 }
 
 function sanitizeSegment(input: string): string {
-  return input
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]/g, '')
-    .slice(0, 48) || 'media';
+  return (
+    input
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '')
+      .slice(0, 48) || 'media'
+  );
 }
 
 export async function uploadMediaToSupabaseStorage(
@@ -97,15 +323,50 @@ export async function uploadMediaToSupabaseStorage(
 ): Promise<MediaUploadResult> {
   const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
   if (!sb) {
-    return { ok: false, error: 'Serviço de armazenamento indisponível neste momento.' };
+    const diagnostics: DiagnosticInfo = {
+      stage: 'Supabase Storage (init)',
+      bucket: ORERA_MEDIA_BUCKET,
+      code: 'SUPABASE_UNAVAILABLE',
+      message: 'Cliente Supabase indisponível neste momento.',
+      hint: 'Verifique a configuração de VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY.',
+      timestamp: nowIso(),
+    };
+    return { ok: false, error: diagnostics.message, diagnostics };
   }
 
   const mimeType = blobOrFile.type || 'image/jpeg';
   if (!mimeType.startsWith('image/')) {
-    return { ok: false, error: 'Seleccione um ficheiro de imagem válido.' };
+    const diagnostics: DiagnosticInfo = {
+      stage: 'Validação de ficheiro',
+      bucket: ORERA_MEDIA_BUCKET,
+      code: 'INVALID_MIME',
+      message: `Ficheiro inválido (${mimeType}). Seleccione uma imagem.`,
+      timestamp: nowIso(),
+    };
+    return { ok: false, error: diagnostics.message, diagnostics };
   }
   if (blobOrFile.size > 10 * 1024 * 1024) {
-    return { ok: false, error: 'A imagem excede o limite máximo de 10 MB.' };
+    const diagnostics: DiagnosticInfo = {
+      stage: 'Validação de ficheiro',
+      bucket: ORERA_MEDIA_BUCKET,
+      code: 'FILE_TOO_LARGE',
+      message: `A imagem excede o limite de 10 MB (${(blobOrFile.size / (1024 * 1024)).toFixed(1)} MB).`,
+      timestamp: nowIso(),
+    };
+    return { ok: false, error: diagnostics.message, diagnostics };
+  }
+
+  const { data: sessionData } = await sb.auth.getSession().catch(() => ({ data: { session: null } }));
+  if (!sessionData?.session?.access_token) {
+    const diagnostics: DiagnosticInfo = {
+      stage: 'Supabase Storage (autenticação)',
+      bucket: ORERA_MEDIA_BUCKET,
+      code: 'AUTH_MISSING',
+      message: 'Sessão Supabase ausente ou expirada antes do envio da fotografia.',
+      hint: 'Inicie sessão novamente com a conta Google autorizada antes de publicar.',
+      timestamp: nowIso(),
+    };
+    return { ok: false, error: diagnostics.message, diagnostics };
   }
 
   const safeFolder = sanitizeSegment(folder);
@@ -123,22 +384,38 @@ export async function uploadMediaToSupabaseStorage(
 
     const timeoutPromise = new Promise<never>((_, reject) => {
       window.setTimeout(
-        () => reject(new Error('Tempo limite excedido ao enviar a fotografia.')),
+        () => reject(new Error('Tempo limite excedido ao enviar a fotografia para o bucket Midia.')),
         25_000,
       );
     });
 
     const { error } = await Promise.race([uploadPromise, timeoutPromise]);
     if (error) {
-      return {
-        ok: false,
-        error: 'Não foi possível carregar a fotografia. Tente novamente.',
-      };
+      const diagnostics = formatSupabaseError(error, {
+        stage: 'Supabase Storage (upload)',
+        bucket: ORERA_MEDIA_BUCKET,
+        path: storagePath,
+        endpoint: `storage/v1/object/${ORERA_MEDIA_BUCKET}/${storagePath}`,
+        fallbackMessage: 'Não foi possível carregar a fotografia no bucket Midia.',
+      });
+      if (!diagnostics.hint) {
+        diagnostics.hint =
+          'Confirme se o bucket "Midia" existe (com M maiúsculo) e se a política RLS de INSERT para authenticated permite este utilizador.';
+      }
+      return { ok: false, error: diagnostics.message, diagnostics };
     }
 
     const { data: pub } = sb.storage.from(ORERA_MEDIA_BUCKET).getPublicUrl(storagePath);
     if (!pub?.publicUrl) {
-      return { ok: false, error: 'Não foi possível obter o endereço da fotografia enviada.' };
+      const diagnostics: DiagnosticInfo = {
+        stage: 'Supabase Storage (URL público)',
+        bucket: ORERA_MEDIA_BUCKET,
+        path: storagePath,
+        code: 'PUBLIC_URL_MISSING',
+        message: 'Ficheiro enviado, mas não foi possível gerar o URL público.',
+        timestamp: nowIso(),
+      };
+      return { ok: false, error: diagnostics.message, diagnostics };
     }
 
     return {
@@ -149,13 +426,15 @@ export async function uploadMediaToSupabaseStorage(
       size: blobOrFile.size,
     };
   } catch (err) {
-    return {
-      ok: false,
-      error:
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível enviar a fotografia neste momento.',
-    };
+    const diagnostics = buildExceptionDiagnostic(
+      err,
+      `storage/v1/object/${ORERA_MEDIA_BUCKET}/${storagePath}`,
+      'Supabase Storage (upload)',
+      'Não foi possível enviar a fotografia neste momento.',
+    );
+    diagnostics.bucket = ORERA_MEDIA_BUCKET;
+    diagnostics.path = storagePath;
+    return { ok: false, error: diagnostics.message, diagnostics };
   }
 }
 
@@ -175,7 +454,7 @@ export async function fetchSupabasePublications(options?: {
   offset?: number;
 }): Promise<OperationResult<SupabasePublicationRow[]>> {
   const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
-  if (!sb) return { ok: false, error: 'Serviço indisponível.' };
+  if (!sb) return { ok: false, error: 'Serviço Supabase indisponível.' };
   const limit = Math.min(Math.max(options?.limit ?? 20, 1), 100);
   const offset = Math.max(options?.offset ?? 0, 0);
 
@@ -188,11 +467,23 @@ export async function fetchSupabasePublications(options?: {
       .range(offset, offset + limit - 1);
 
     if (error) {
-      return { ok: false, error: error.message };
+      const diagnostics = formatSupabaseError(error, {
+        stage: 'Supabase DB (SELECT publications)',
+        table: 'public.publications',
+        endpoint: 'rest/v1/publications',
+        fallbackMessage: 'Erro ao carregar publicações do Supabase.',
+      });
+      return { ok: false, error: diagnostics.message, diagnostics };
     }
     return { ok: true, data: (data ?? []) as SupabasePublicationRow[] };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : 'Erro ao carregar publicações.' };
+    const diagnostics = buildExceptionDiagnostic(
+      err,
+      'rest/v1/publications',
+      'Supabase DB (SELECT publications)',
+      'Erro ao carregar publicações.',
+    );
+    return { ok: false, error: diagnostics.message, diagnostics };
   }
 }
 
@@ -210,7 +501,19 @@ export async function createSupabasePublication(payload: {
   mediaMimeType?: string;
 }): Promise<OperationResult<SupabasePublicationRow>> {
   const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
-  if (!sb) return { ok: false, error: 'Serviço indisponível.' };
+  if (!sb) return { ok: false, error: 'Serviço Supabase indisponível.' };
+
+  const { data: sessionData } = await sb.auth.getSession().catch(() => ({ data: { session: null } }));
+  if (!sessionData?.session?.access_token) {
+    const diagnostics: DiagnosticInfo = {
+      stage: 'Supabase DB (autenticação)',
+      table: 'public.publications',
+      code: 'AUTH_MISSING',
+      message: 'Sessão Supabase ausente ou expirada ao gravar publicação.',
+      timestamp: nowIso(),
+    };
+    return { ok: false, error: diagnostics.message, diagnostics };
+  }
 
   try {
     const { data, error } = await sb
@@ -233,14 +536,23 @@ export async function createSupabasePublication(payload: {
       .single();
 
     if (error || !data) {
-      return {
-        ok: false,
-        error: 'Não foi possível guardar a publicação. Tente novamente.',
-      };
+      const diagnostics = formatSupabaseError(error ?? new Error('Registo não devolvido.'), {
+        stage: 'Supabase DB (INSERT publications)',
+        table: 'public.publications',
+        endpoint: 'rest/v1/publications',
+        fallbackMessage: 'Não foi possível guardar a publicação no Supabase.',
+      });
+      return { ok: false, error: diagnostics.message, diagnostics };
     }
     return { ok: true, data: data as SupabasePublicationRow };
-  } catch {
-    return { ok: false, error: 'Não foi possível guardar a publicação. Tente novamente.' };
+  } catch (err) {
+    const diagnostics = buildExceptionDiagnostic(
+      err,
+      'rest/v1/publications',
+      'Supabase DB (INSERT publications)',
+      'Não foi possível guardar a publicação no Supabase.',
+    );
+    return { ok: false, error: diagnostics.message, diagnostics };
   }
 }
 
@@ -249,34 +561,60 @@ export async function deleteSupabasePublication(
   storagePath?: string | null,
 ): Promise<OperationResult> {
   const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
-  if (!sb) return { ok: false, error: 'Serviço indisponível.' };
+  if (!sb) return { ok: false, error: 'Serviço Supabase indisponível.' };
   try {
     const { error } = await sb.from('publications').delete().eq('id', id);
     if (error) {
-      return { ok: false, error: 'Não foi possível eliminar a publicação.' };
+      const diagnostics = formatSupabaseError(error, {
+        stage: 'Supabase DB (DELETE publications)',
+        table: 'public.publications',
+        endpoint: `rest/v1/publications?id=eq.${id}`,
+        fallbackMessage: 'Não foi possível eliminar a publicação no Supabase.',
+      });
+      return { ok: false, error: diagnostics.message, diagnostics };
     }
     if (storagePath) {
       await deleteMediaFromSupabaseStorage(storagePath);
     }
     return { ok: true };
-  } catch {
-    return { ok: false, error: 'Não foi possível eliminar a publicação.' };
+  } catch (err) {
+    const diagnostics = buildExceptionDiagnostic(
+      err,
+      `rest/v1/publications?id=eq.${id}`,
+      'Supabase DB (DELETE publications)',
+      'Não foi possível eliminar a publicação.',
+    );
+    return { ok: false, error: diagnostics.message, diagnostics };
   }
 }
 
 export async function fetchSupabaseBanners(): Promise<OperationResult<SupabaseBannerRow[]>> {
   const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
-  if (!sb) return { ok: false, error: 'Serviço indisponível.' };
+  if (!sb) return { ok: false, error: 'Serviço Supabase indisponível.' };
   try {
     const { data, error } = await sb
       .from('banners')
       .select('*')
       .order('display_order', { ascending: true })
       .order('id', { ascending: true });
-    if (error) return { ok: false, error: error.message };
+    if (error) {
+      const diagnostics = formatSupabaseError(error, {
+        stage: 'Supabase DB (SELECT banners)',
+        table: 'public.banners',
+        endpoint: 'rest/v1/banners',
+        fallbackMessage: 'Erro ao carregar banners do Supabase.',
+      });
+      return { ok: false, error: diagnostics.message, diagnostics };
+    }
     return { ok: true, data: (data ?? []) as SupabaseBannerRow[] };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : 'Erro ao carregar banners.' };
+    const diagnostics = buildExceptionDiagnostic(
+      err,
+      'rest/v1/banners',
+      'Supabase DB (SELECT banners)',
+      'Erro ao carregar banners.',
+    );
+    return { ok: false, error: diagnostics.message, diagnostics };
   }
 }
 
@@ -293,7 +631,20 @@ export async function createSupabaseBanner(payload: {
   authorName?: string;
 }): Promise<OperationResult<SupabaseBannerRow>> {
   const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
-  if (!sb) return { ok: false, error: 'Serviço indisponível.' };
+  if (!sb) return { ok: false, error: 'Serviço Supabase indisponível.' };
+
+  const { data: sessionData } = await sb.auth.getSession().catch(() => ({ data: { session: null } }));
+  if (!sessionData?.session?.access_token) {
+    const diagnostics: DiagnosticInfo = {
+      stage: 'Supabase DB (autenticação)',
+      table: 'public.banners',
+      code: 'AUTH_MISSING',
+      message: 'Sessão Supabase ausente ou expirada ao gravar banner.',
+      timestamp: nowIso(),
+    };
+    return { ok: false, error: diagnostics.message, diagnostics };
+  }
+
   try {
     const { data, error } = await sb
       .from('banners')
@@ -313,11 +664,23 @@ export async function createSupabaseBanner(payload: {
       .single();
 
     if (error || !data) {
-      return { ok: false, error: 'Não foi possível guardar o banner.' };
+      const diagnostics = formatSupabaseError(error ?? new Error('Registo não devolvido.'), {
+        stage: 'Supabase DB (INSERT banners)',
+        table: 'public.banners',
+        endpoint: 'rest/v1/banners',
+        fallbackMessage: 'Não foi possível guardar o banner no Supabase.',
+      });
+      return { ok: false, error: diagnostics.message, diagnostics };
     }
     return { ok: true, data: data as SupabaseBannerRow };
-  } catch {
-    return { ok: false, error: 'Não foi possível guardar o banner.' };
+  } catch (err) {
+    const diagnostics = buildExceptionDiagnostic(
+      err,
+      'rest/v1/banners',
+      'Supabase DB (INSERT banners)',
+      'Não foi possível guardar o banner no Supabase.',
+    );
+    return { ok: false, error: diagnostics.message, diagnostics };
   }
 }
 
@@ -335,7 +698,7 @@ export async function updateSupabaseBanner(
   },
 ): Promise<OperationResult<SupabaseBannerRow>> {
   const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
-  if (!sb) return { ok: false, error: 'Serviço indisponível.' };
+  if (!sb) return { ok: false, error: 'Serviço Supabase indisponível.' };
 
   const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
   if (updates.title !== undefined) patch.title = updates.title;
@@ -356,11 +719,23 @@ export async function updateSupabaseBanner(
       .single();
 
     if (error || !data) {
-      return { ok: false, error: 'Não foi possível actualizar o banner.' };
+      const diagnostics = formatSupabaseError(error ?? new Error('Registo não devolvido.'), {
+        stage: 'Supabase DB (UPDATE banners)',
+        table: 'public.banners',
+        endpoint: `rest/v1/banners?id=eq.${id}`,
+        fallbackMessage: 'Não foi possível actualizar o banner no Supabase.',
+      });
+      return { ok: false, error: diagnostics.message, diagnostics };
     }
     return { ok: true, data: data as SupabaseBannerRow };
-  } catch {
-    return { ok: false, error: 'Não foi possível actualizar o banner.' };
+  } catch (err) {
+    const diagnostics = buildExceptionDiagnostic(
+      err,
+      `rest/v1/banners?id=eq.${id}`,
+      'Supabase DB (UPDATE banners)',
+      'Não foi possível actualizar o banner.',
+    );
+    return { ok: false, error: diagnostics.message, diagnostics };
   }
 }
 
@@ -369,18 +744,30 @@ export async function deleteSupabaseBanner(
   storagePath?: string | null,
 ): Promise<OperationResult> {
   const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
-  if (!sb) return { ok: false, error: 'Serviço indisponível.' };
+  if (!sb) return { ok: false, error: 'Serviço Supabase indisponível.' };
   try {
     const { error } = await sb.from('banners').delete().eq('id', id);
     if (error) {
-      return { ok: false, error: 'Não foi possível eliminar o banner.' };
+      const diagnostics = formatSupabaseError(error, {
+        stage: 'Supabase DB (DELETE banners)',
+        table: 'public.banners',
+        endpoint: `rest/v1/banners?id=eq.${id}`,
+        fallbackMessage: 'Não foi possível eliminar o banner no Supabase.',
+      });
+      return { ok: false, error: diagnostics.message, diagnostics };
     }
     if (storagePath) {
       await deleteMediaFromSupabaseStorage(storagePath);
     }
     return { ok: true };
-  } catch {
-    return { ok: false, error: 'Não foi possível eliminar o banner.' };
+  } catch (err) {
+    const diagnostics = buildExceptionDiagnostic(
+      err,
+      `rest/v1/banners?id=eq.${id}`,
+      'Supabase DB (DELETE banners)',
+      'Não foi possível eliminar o banner.',
+    );
+    return { ok: false, error: diagnostics.message, diagnostics };
   }
 }
 

@@ -12,6 +12,7 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
   CreditCard,
   Download,
   Edit3,
@@ -49,8 +50,12 @@ import { authFetch, logOut } from '../lib/authClient';
 import { resolveAssetUrl } from '../lib/assets';
 import { subscribeExpressRealtime } from '../lib/supabaseData';
 import {
+  buildExceptionDiagnostic,
   fetchWithTimeout,
+  formatDiagnosticText,
+  parseApiErrorResponse,
   uploadMediaToSupabaseStorage,
+  type DiagnosticInfo,
 } from '../lib/supabaseMedia';
 import { DevicePhotoPicker, type SelectedPhotoPayload } from './DevicePhotoPicker';
 import type {
@@ -390,6 +395,119 @@ const DEFAULT_SUPPORT_CONFIG: SupportConfig = {
     'Para formalizar apoios ou agendar reuniões, utilize exclusivamente o correio electrónico e telefone oficiais da ORERA.',
 };
 
+interface FeedbackState {
+  kind: 'success' | 'error' | 'warning';
+  text: string;
+  diagnostic?: DiagnosticInfo;
+  warningText?: string;
+}
+
+const DiagnosticFeedbackBox: React.FC<{ feedback: FeedbackState }> = ({ feedback }) => {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    const parts: string[] = [feedback.text];
+    if (feedback.warningText) parts.push(`Aviso Storage: ${feedback.warningText}`);
+    if (feedback.diagnostic) parts.push(formatDiagnosticText(feedback.diagnostic));
+    try {
+      await navigator.clipboard.writeText(parts.join('\n'));
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard unavailable in restricted iframe
+    }
+  };
+
+  if (feedback.kind === 'success') {
+    return (
+      <div className="space-y-2">
+        <div
+          role="status"
+          className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-800"
+        >
+          {feedback.text}
+        </div>
+        {(feedback.warningText || feedback.diagnostic) && (
+          <div
+            role="alert"
+            className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 space-y-2"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-700" aria-hidden="true" />
+                <p className="font-semibold break-words">
+                  {feedback.warningText || 'Aviso ao enviar imagem para o armazenamento Supabase (bucket Midia).'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0"
+              >
+                <Copy className="h-3 w-3" aria-hidden="true" />
+                {copied ? 'Copiado' : 'Copiar'}
+              </button>
+            </div>
+            {feedback.diagnostic && (
+              <pre className="whitespace-pre-wrap break-words rounded-lg border border-amber-200 bg-white/80 p-2.5 font-mono text-[11px] leading-relaxed text-amber-950">
+                {formatDiagnosticText(feedback.diagnostic)}
+              </pre>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const isWarn = feedback.kind === 'warning';
+  return (
+    <div
+      role="alert"
+      className={`rounded-xl border px-4 py-3 text-xs space-y-2 ${
+        isWarn
+          ? 'border-amber-300 bg-amber-50 text-amber-950'
+          : 'border-rose-300 bg-rose-50 text-rose-950'
+      }`}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex items-start gap-2 min-w-0">
+          <AlertTriangle
+            className={`h-4 w-4 shrink-0 mt-0.5 ${isWarn ? 'text-amber-700' : 'text-rose-700'}`}
+            aria-hidden="true"
+          />
+          <p className="font-bold break-words">{feedback.text}</p>
+        </div>
+        {(feedback.diagnostic || feedback.warningText) && (
+          <button
+            type="button"
+            onClick={handleCopy}
+            className={`inline-flex items-center gap-1 rounded-lg border bg-white px-2.5 py-1 text-[11px] font-bold shrink-0 ${
+              isWarn
+                ? 'border-amber-300 text-amber-900 hover:bg-amber-100'
+                : 'border-rose-300 text-rose-900 hover:bg-rose-100'
+            }`}
+          >
+            <Copy className="h-3 w-3" aria-hidden="true" />
+            {copied ? 'Copiado' : 'Copiar diagnóstico'}
+          </button>
+        )}
+      </div>
+      {feedback.warningText && (
+        <p className="break-words text-[11px] opacity-90">{feedback.warningText}</p>
+      )}
+      {feedback.diagnostic && (
+        <pre
+          className={`whitespace-pre-wrap break-words rounded-lg border bg-white/90 p-2.5 font-mono text-[11px] leading-relaxed ${
+            isWarn ? 'border-amber-200 text-amber-950' : 'border-rose-200 text-rose-950'
+          }`}
+        >
+          {formatDiagnosticText(feedback.diagnostic)}
+        </pre>
+      )}
+    </div>
+  );
+};
+
 export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   session,
   publicData,
@@ -421,7 +539,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [slideFileData, setSlideFileData] = useState('');
   const [slideFilePayload, setSlideFilePayload] = useState<SelectedPhotoPayload | null>(null);
   const [slideUploading, setSlideUploading] = useState(false);
-  const [slideFeedback, setSlideFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [slideFeedback, setSlideFeedback] = useState<FeedbackState | null>(null);
 
   const [editingSlideId, setEditingSlideId] = useState<number | null>(null);
   const [editSlideAlt, setEditSlideAlt] = useState('');
@@ -438,7 +556,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [pubImageData, setPubImageData] = useState('');
   const [pubFilePayload, setPubFilePayload] = useState<SelectedPhotoPayload | null>(null);
   const [pubSubmitting, setPubSubmitting] = useState(false);
-  const [pubFeedback, setPubFeedback] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [pubFeedback, setPubFeedback] = useState<FeedbackState | null>(null);
   const [contentBusy, setContentBusy] = useState(false);
 
   // Styled Confirmation Modal for Deleting ANY Publication (Superadmin exclusive)
@@ -467,6 +585,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorDiag, setErrorDiag] = useState<DiagnosticInfo | null>(null);
+  const [newsFeedback, setNewsFeedback] = useState<FeedbackState | null>(null);
+  const [projFeedback, setProjFeedback] = useState<FeedbackState | null>(null);
+  const [evFeedback, setEvFeedback] = useState<FeedbackState | null>(null);
+  const [galFeedback, setGalFeedback] = useState<FeedbackState | null>(null);
 
   // SOS triage drawer
   const [editingSos, setEditingSos] = useState<SosRecord | null>(null);
@@ -482,12 +605,14 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [projObj, setProjObj] = useState('');
   const [projStatus, setProjStatus] = useState('Planeado');
   const [projImageData, setProjImageData] = useState('');
+  const [projFilePayload, setProjFilePayload] = useState<SelectedPhotoPayload | null>(null);
 
   const [newsTitle, setNewsTitle] = useState('');
   const [newsCat, setNewsCat] = useState('Institucional');
   const [newsExcerpt, setNewsExcerpt] = useState('');
   const [newsContent, setNewsContent] = useState('');
   const [newsCoverData, setNewsCoverData] = useState('');
+  const [newsFilePayload, setNewsFilePayload] = useState<SelectedPhotoPayload | null>(null);
 
   const [annTitle, setAnnTitle] = useState('');
   const [annContent, setAnnContent] = useState('');
@@ -502,6 +627,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [galAlbum, setGalAlbum] = useState('Acções Comunitárias');
   const [galCat, setGalCat] = useState('Comunidade');
   const [galUrl, setGalUrl] = useState('');
+  const [galFilePayload, setGalFilePayload] = useState<SelectedPhotoPayload | null>(null);
   const [galCaption, setGalCaption] = useState('');
 
   const [actTitle, setActTitle] = useState('');
@@ -517,6 +643,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [evMax, setEvMax] = useState('');
   const [evDesc, setEvDesc] = useState('');
   const [evImageData, setEvImageData] = useState('');
+  const [evFilePayload, setEvFilePayload] = useState<SelectedPhotoPayload | null>(null);
   const [eventRegs, setEventRegs] = useState<{
     eventId: number;
     rows: Array<{ id: number; participantName: string; participantEmail: string; participantPhone: string | null }>;
@@ -575,12 +702,38 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
   const showSuccess = (msg: string) => {
     setErrorMsg(null);
+    setErrorDiag(null);
     setNotice(msg);
     setTimeout(() => setNotice(null), 4500);
   };
 
+  const setDetailedError = (msg: string, diag?: DiagnosticInfo | null) => {
+    setErrorMsg(msg);
+    setErrorDiag(diag ?? null);
+  };
+
   const loadAllAdmin = async () => {
+    const endpoints: Array<{ key: string; url: string }> = [
+      { key: 'overview', url: './api/admin/overview' },
+      { key: 'support-requests', url: './api/admin/support-requests' },
+      {
+        key: 'members',
+        url: `./api/admin/members${memberSearch ? `?q=${encodeURIComponent(memberSearch)}` : ''}`,
+      },
+      { key: 'users', url: './api/admin/users' },
+      { key: 'communications', url: './api/admin/communications' },
+      { key: 'hero-slides', url: './api/admin/hero-slides' },
+      { key: 'monitoring', url: './api/admin/monitoring' },
+      { key: 'moderation', url: './api/admin/moderation' },
+      { key: 'emails', url: './api/admin/emails' },
+      { key: 'supporting-companies', url: './api/admin/supporting-companies' },
+      { key: 'responsible-entities', url: './api/admin/responsible-entities' },
+      { key: 'ai/insights', url: './api/admin/ai/insights' },
+    ];
     try {
+      const responses = await Promise.all(
+        endpoints.map((ep) => authFetch(ep.url)),
+      );
       const [
         ovRes,
         sosRes,
@@ -594,34 +747,65 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         coRes,
         entRes,
         aiRes,
-      ] = await Promise.all([
-        authFetch('./api/admin/overview'),
-        authFetch('./api/admin/support-requests'),
-        authFetch(`./api/admin/members${memberSearch ? `?q=${encodeURIComponent(memberSearch)}` : ''}`),
-        authFetch('./api/admin/users'),
-        authFetch('./api/admin/communications'),
-        authFetch('./api/admin/hero-slides'),
-        authFetch('./api/admin/monitoring'),
-        authFetch('./api/admin/moderation'),
-        authFetch('./api/admin/emails'),
-        authFetch('./api/admin/supporting-companies'),
-        authFetch('./api/admin/responsible-entities'),
-        authFetch('./api/admin/ai/insights'),
-      ]);
+      ] = responses;
 
-      if (ovRes.ok) setOverview(await ovRes.json());
-      if (sosRes.ok) setSosList((await sosRes.json()).requests ?? []);
-      if (memRes.ok) setMembersList((await memRes.json()).members ?? []);
-      if (usrRes.ok) setUsersList((await usrRes.json()).users ?? []);
-      if (commRes.ok) setComms(await commRes.json());
-      if (slidesRes.ok) setHeroSlides((await slidesRes.json()).slides ?? []);
-      if (monRes.ok) setMonitoring(await monRes.json());
-      if (modRes.ok) setModeration(await modRes.json());
-      if (mailRes.ok) setEmailLogs((await mailRes.json()).logs ?? []);
-      if (coRes.ok) setCompaniesList((await coRes.json()).companies ?? []);
-      if (entRes.ok) setEntitiesList((await entRes.json()).entities ?? []);
-      if (aiRes.ok) setAiInsights(await aiRes.json());
+      const failedIdx = responses.findIndex((r) => !r.ok);
+      if (failedIdx !== -1) {
+        const failedRes = responses[failedIdx];
+        const failedEp = endpoints[failedIdx];
+        const diag = await parseApiErrorResponse(
+          failedRes,
+          failedEp.url,
+          `Carregamento do painel (${failedEp.key})`,
+          `Falha ao carregar ${failedEp.key} (HTTP ${failedRes.status}).`,
+        );
+        setDetailedError(diag.message, diag);
+      }
+
+      if (ovRes.ok && (ovRes.headers.get('content-type') || '').includes('application/json')) {
+        setOverview(await ovRes.json());
+      }
+      if (sosRes.ok && (sosRes.headers.get('content-type') || '').includes('application/json')) {
+        setSosList((await sosRes.json()).requests ?? []);
+      }
+      if (memRes.ok && (memRes.headers.get('content-type') || '').includes('application/json')) {
+        setMembersList((await memRes.json()).members ?? []);
+      }
+      if (usrRes.ok && (usrRes.headers.get('content-type') || '').includes('application/json')) {
+        setUsersList((await usrRes.json()).users ?? []);
+      }
+      if (commRes.ok && (commRes.headers.get('content-type') || '').includes('application/json')) {
+        setComms(await commRes.json());
+      }
+      if (slidesRes.ok && (slidesRes.headers.get('content-type') || '').includes('application/json')) {
+        setHeroSlides((await slidesRes.json()).slides ?? []);
+      }
+      if (monRes.ok && (monRes.headers.get('content-type') || '').includes('application/json')) {
+        setMonitoring(await monRes.json());
+      }
+      if (modRes.ok && (modRes.headers.get('content-type') || '').includes('application/json')) {
+        setModeration(await modRes.json());
+      }
+      if (mailRes.ok && (mailRes.headers.get('content-type') || '').includes('application/json')) {
+        setEmailLogs((await mailRes.json()).logs ?? []);
+      }
+      if (coRes.ok && (coRes.headers.get('content-type') || '').includes('application/json')) {
+        setCompaniesList((await coRes.json()).companies ?? []);
+      }
+      if (entRes.ok && (entRes.headers.get('content-type') || '').includes('application/json')) {
+        setEntitiesList((await entRes.json()).entities ?? []);
+      }
+      if (aiRes.ok && (aiRes.headers.get('content-type') || '').includes('application/json')) {
+        setAiInsights(await aiRes.json());
+      }
     } catch (err) {
+      const diag = buildExceptionDiagnostic(
+        err,
+        './api/admin/*',
+        'Carregamento do painel administrativo',
+        'Erro ao carregar dados do painel administrativo.',
+      );
+      setDetailedError(diag.message, diag);
       console.error('Admin load error:', err);
     }
   };
@@ -858,8 +1042,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     payload: SelectedPhotoPayload | null,
     fallbackDataUrl: string,
     folder: 'publications' | 'banners' | 'news' | 'projects' | 'events' | 'gallery',
-  ): Promise<string> => {
-    if (!fallbackDataUrl && !payload) return '';
+  ): Promise<{ url: string; uploadDiag?: DiagnosticInfo }> => {
+    if (!fallbackDataUrl && !payload) return { url: '' };
     if (payload?.blob) {
       const uploaded = await uploadMediaToSupabaseStorage(
         payload.blob,
@@ -867,46 +1051,52 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         session.user.uid || String(session.user.id),
       );
       if (uploaded.ok && uploaded.publicUrl) {
-        return uploaded.publicUrl;
+        return { url: uploaded.publicUrl };
       }
+      return {
+        url: fallbackDataUrl,
+        uploadDiag: uploaded.diagnostics,
+      };
     }
-    return fallbackDataUrl;
+    return { url: fallbackDataUrl };
   };
 
   const handleQuickPublish = async (e: React.FormEvent) => {
     e.preventDefault();
+    setDetailedError('', null);
     setErrorMsg(null);
     setPubFeedback(null);
 
     if (pubMode === 'text' && !pubText.trim() && !pubTitle.trim()) {
       const msg = 'Escreva o texto da publicação antes de confirmar.';
-      setErrorMsg(msg);
+      setDetailedError(msg);
       setPubFeedback({ kind: 'error', text: msg });
       return;
     }
     if (pubMode === 'photo' && !pubImageData) {
       const msg = 'Seleccione uma fotografia da galeria do dispositivo para publicar.';
-      setErrorMsg(msg);
+      setDetailedError(msg);
       setPubFeedback({ kind: 'error', text: msg });
       return;
     }
     if (pubMode === 'text_photo' && (!pubImageData || (!pubText.trim() && !pubTitle.trim()))) {
       const msg = 'Escreva um texto e seleccione uma fotografia da galeria.';
-      setErrorMsg(msg);
+      setDetailedError(msg);
       setPubFeedback({ kind: 'error', text: msg });
       return;
     }
 
     setPubSubmitting(true);
     try {
-      const finalImage =
+      const imageOutcome =
         pubMode === 'text'
-          ? null
+          ? { url: '' }
           : await resolveImageForSubmit(pubFilePayload, pubImageData, 'publications');
 
+      const endpoint = './api/admin/publications';
       const res = await fetchWithTimeout(
         (signal) =>
-          authFetch('./api/admin/publications', {
+          authFetch(endpoint, {
             method: 'POST',
             signal,
             body: JSON.stringify({
@@ -914,32 +1104,56 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
               title: pubTitle.trim(),
               category: pubCategory.trim() || 'Comunidade',
               text: pubText.trim(),
-              imageData: finalImage,
+              imageData: pubMode === 'text' ? null : imageOutcome.url,
             }),
           }),
         25_000,
       );
-      const json = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
       if (!res.ok) {
-        const errText = json.error || 'Não foi possível publicar. Tentar novamente.';
-        setErrorMsg(errText);
-        setPubFeedback({ kind: 'error', text: errText });
+        const diag = await parseApiErrorResponse(
+          res,
+          endpoint,
+          'Publicar no mural (POST /api/admin/publications)',
+          'Não foi possível publicar. Tentar novamente.',
+        );
+        setDetailedError(diag.message, diag);
+        setPubFeedback({
+          kind: 'error',
+          text: diag.message,
+          diagnostic: diag,
+          warningText: imageOutcome.uploadDiag
+            ? `Upload anterior para Supabase Storage (bucket Midia) falhou: ${imageOutcome.uploadDiag.message}`
+            : undefined,
+        });
         return;
       }
+      const json = (await res.json().catch(() => ({}))) as {
+        message?: string;
+        storageWarning?: string;
+      };
       setPubTitle('');
       setPubText('');
       setPubImageData('');
       setPubFilePayload(null);
       await Promise.all([loadAllAdmin(), onRefreshPublic()]);
-      setPubFeedback({ kind: 'success', text: 'Publicação concluída.' });
+      setPubFeedback({
+        kind: 'success',
+        text: json.message || 'Publicação concluída.',
+        warningText: imageOutcome.uploadDiag
+          ? `Imagem guardada via fallback (falha no bucket Midia do Supabase): ${imageOutcome.uploadDiag.message}`
+          : json.storageWarning,
+        diagnostic: imageOutcome.uploadDiag,
+      });
       showSuccess('Publicação concluída.');
     } catch (err) {
-      const errText =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Não foi possível publicar. Tentar novamente.';
-      setErrorMsg(errText);
-      setPubFeedback({ kind: 'error', text: errText });
+      const diag = buildExceptionDiagnostic(
+        err,
+        './api/admin/publications',
+        'Publicar no mural',
+        'Não foi possível publicar. Tentar novamente.',
+      );
+      setDetailedError(diag.message, diag);
+      setPubFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
     } finally {
       setPubSubmitting(false);
     }
@@ -947,6 +1161,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
   const handleAddHeroSlide = async (e: React.FormEvent) => {
     e.preventDefault();
+    setDetailedError('', null);
     setErrorMsg(null);
     setSlideFeedback(null);
     const hasPhoto = slideMode !== 'text' && Boolean(slideFileData);
@@ -954,37 +1169,38 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
     if (slideMode === 'photo' && !hasPhoto) {
       const msg = 'Seleccione uma fotografia da galeria do dispositivo para o banner.';
-      setErrorMsg(msg);
+      setDetailedError(msg);
       setSlideFeedback({ kind: 'error', text: msg });
       return;
     }
     if (slideMode === 'text' && !hasText) {
       const msg = 'Escreva o texto para publicar no banner principal.';
-      setErrorMsg(msg);
+      setDetailedError(msg);
       setSlideFeedback({ kind: 'error', text: msg });
       return;
     }
     if (slideMode === 'text_photo' && (!hasPhoto || !hasText)) {
       const msg = 'Seleccione uma fotografia e escreva o texto do banner.';
-      setErrorMsg(msg);
+      setDetailedError(msg);
       setSlideFeedback({ kind: 'error', text: msg });
       return;
     }
 
     setSlideUploading(true);
     try {
-      const finalImage =
+      const imageOutcome =
         slideMode === 'text'
-          ? ''
+          ? { url: '' }
           : await resolveImageForSubmit(slideFilePayload, slideFileData, 'banners');
 
+      const endpoint = './api/admin/hero-slides';
       const res = await fetchWithTimeout(
         (signal) =>
-          authFetch('./api/admin/hero-slides', {
+          authFetch(endpoint, {
             method: 'POST',
             signal,
             body: JSON.stringify({
-              image: finalImage,
+              image: imageOutcome.url,
               alt: slideAlt.trim() || slideCaption.trim() || 'Banner ORERA',
               caption: slideCaption.trim(),
               isActive: true,
@@ -992,27 +1208,51 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
           }),
         25_000,
       );
-      const json = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
       if (!res.ok) {
-        const errText = json.error || 'Não foi possível publicar o banner. Tentar novamente.';
-        setErrorMsg(errText);
-        setSlideFeedback({ kind: 'error', text: errText });
+        const diag = await parseApiErrorResponse(
+          res,
+          endpoint,
+          'Publicar banner (POST /api/admin/hero-slides)',
+          'Não foi possível publicar o banner. Tentar novamente.',
+        );
+        setDetailedError(diag.message, diag);
+        setSlideFeedback({
+          kind: 'error',
+          text: diag.message,
+          diagnostic: diag,
+          warningText: imageOutcome.uploadDiag
+            ? `Upload anterior para Supabase Storage (bucket Midia) falhou: ${imageOutcome.uploadDiag.message}`
+            : undefined,
+        });
         return;
       }
+      const json = (await res.json().catch(() => ({}))) as {
+        message?: string;
+        storageWarning?: string;
+      };
       setSlideAlt('');
       setSlideCaption('');
       setSlideFileData('');
       setSlideFilePayload(null);
       await Promise.all([loadAllAdmin(), onRefreshPublic()]);
-      setSlideFeedback({ kind: 'success', text: 'Publicação concluída no banner principal.' });
+      setSlideFeedback({
+        kind: 'success',
+        text: json.message || 'Publicação concluída no banner principal.',
+        warningText: imageOutcome.uploadDiag
+          ? `Banner guardado via fallback (falha no bucket Midia do Supabase): ${imageOutcome.uploadDiag.message}`
+          : json.storageWarning,
+        diagnostic: imageOutcome.uploadDiag,
+      });
       showSuccess('Banner principal actualizado.');
     } catch (err) {
-      const errText =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Não foi possível publicar o banner. Tentar novamente.';
-      setErrorMsg(errText);
-      setSlideFeedback({ kind: 'error', text: errText });
+      const diag = buildExceptionDiagnostic(
+        err,
+        './api/admin/hero-slides',
+        'Publicar banner',
+        'Não foi possível publicar o banner. Tentar novamente.',
+      );
+      setDetailedError(diag.message, diag);
+      setSlideFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
     } finally {
       setSlideUploading(false);
     }
@@ -1031,42 +1271,61 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     e.preventDefault();
     if (!editingSlideId) return;
     setEditSlideSaving(true);
+    setDetailedError('', null);
     setErrorMsg(null);
     setSlideFeedback(null);
+    const endpoint = `./api/admin/hero-slides/${editingSlideId}`;
     try {
-      const finalImage = editSlideFilePayload
+      const imageOutcome = editSlideFilePayload
         ? await resolveImageForSubmit(editSlideFilePayload, editSlideImageData, 'banners')
-        : editSlideImageData;
+        : { url: editSlideImageData };
 
       const res = await fetchWithTimeout(
         (signal) =>
-          authFetch(`./api/admin/hero-slides/${editingSlideId}`, {
+          authFetch(endpoint, {
             method: 'PATCH',
             signal,
             body: JSON.stringify({
               alt: editSlideAlt.trim() || 'Banner ORERA',
               caption: editSlideCaption.trim(),
-              image: finalImage,
+              image: imageOutcome.url,
             }),
           }),
         25_000,
       );
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        const errText = json.error || 'Não foi possível actualizar o banner.';
-        setErrorMsg(errText);
-        setSlideFeedback({ kind: 'error', text: errText });
+        const diag = await parseApiErrorResponse(
+          res,
+          endpoint,
+          'Editar banner (PATCH /api/admin/hero-slides)',
+          'Não foi possível actualizar o banner.',
+        );
+        setDetailedError(diag.message, diag);
+        setSlideFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
         return;
       }
+      const json = (await res.json().catch(() => ({}))) as { storageWarning?: string };
       setEditingSlideId(null);
       setEditSlideFilePayload(null);
       await Promise.all([loadAllAdmin(), onRefreshPublic()]);
-      setSlideFeedback({ kind: 'success', text: 'Banner actualizado com sucesso.' });
+      setSlideFeedback({
+        kind: 'success',
+        text: 'Banner actualizado com sucesso.',
+        warningText: imageOutcome.uploadDiag
+          ? `Imagem actualizada via fallback (falha no bucket Midia): ${imageOutcome.uploadDiag.message}`
+          : json.storageWarning,
+        diagnostic: imageOutcome.uploadDiag,
+      });
       showSuccess('Banner actualizado.');
     } catch (err) {
-      const errText = err instanceof Error ? err.message : 'Não foi possível actualizar o banner.';
-      setErrorMsg(errText);
-      setSlideFeedback({ kind: 'error', text: errText });
+      const diag = buildExceptionDiagnostic(
+        err,
+        endpoint,
+        'Editar banner',
+        'Não foi possível actualizar o banner.',
+      );
+      setDetailedError(diag.message, diag);
+      setSlideFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
     } finally {
       setEditSlideSaving(false);
     }
@@ -1074,29 +1333,42 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
   const handleToggleSlideActive = async (slide: HeroSlideItem) => {
     setErrorMsg(null);
+    setErrorDiag(null);
     setSlideFeedback(null);
     const nextActive = slide.isActive === false;
+    const endpoint = `./api/admin/hero-slides/${slide.id}`;
     try {
       const res = await fetchWithTimeout(
         (signal) =>
-          authFetch(`./api/admin/hero-slides/${slide.id}`, {
+          authFetch(endpoint, {
             method: 'PATCH',
             signal,
             body: JSON.stringify({ isActive: nextActive }),
           }),
         15_000,
       );
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        const errText = json.error || 'Não foi possível alterar o estado do banner.';
-        setErrorMsg(errText);
-        setSlideFeedback({ kind: 'error', text: errText });
+        const diag = await parseApiErrorResponse(
+          res,
+          endpoint,
+          'Activar/Desactivar banner',
+          'Não foi possível alterar o estado do banner.',
+        );
+        setDetailedError(diag.message, diag);
+        setSlideFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
         return;
       }
       await Promise.all([loadAllAdmin(), onRefreshPublic()]);
       showSuccess(nextActive ? 'Banner activado.' : 'Banner desactivado.');
-    } catch {
-      setErrorMsg('Não foi possível alterar o estado do banner.');
+    } catch (err) {
+      const diag = buildExceptionDiagnostic(
+        err,
+        endpoint,
+        'Activar/Desactivar banner',
+        'Não foi possível alterar o estado do banner.',
+      );
+      setDetailedError(diag.message, diag);
+      setSlideFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
     }
   };
 
@@ -1104,27 +1376,37 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     if (!deleteTarget || deletingPub) return;
     setDeletingPub(true);
     setErrorMsg(null);
+    setErrorDiag(null);
+    const endpoint =
+      deleteTarget.entityType === 'hero_slide'
+        ? `./api/admin/hero-slides/${deleteTarget.id}`
+        : `./api/admin/publications/${deleteTarget.entityType}/${deleteTarget.id}`;
     try {
-      const endpoint =
-        deleteTarget.entityType === 'hero_slide'
-          ? `./api/admin/hero-slides/${deleteTarget.id}`
-          : `./api/admin/publications/${deleteTarget.entityType}/${deleteTarget.id}`;
       const res = await fetchWithTimeout(
         (signal) => authFetch(endpoint, { method: 'DELETE', signal }),
         20_000,
       );
-      const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setErrorMsg((json as { error?: string }).error || 'Não foi possível eliminar a publicação.');
+        const diag = await parseApiErrorResponse(
+          res,
+          endpoint,
+          `Eliminar ${deleteTarget.entityType}`,
+          'Não foi possível eliminar a publicação.',
+        );
+        setDetailedError(diag.message, diag);
         return;
       }
       setDeleteTarget(null);
       await Promise.all([loadAllAdmin(), onRefreshPublic()]);
       showSuccess('Publicação eliminada.');
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Não foi possível eliminar a publicação.',
+      const diag = buildExceptionDiagnostic(
+        err,
+        endpoint,
+        `Eliminar ${deleteTarget.entityType}`,
+        'Não foi possível eliminar a publicação.',
       );
+      setDetailedError(diag.message, diag);
     } finally {
       setDeletingPub(false);
     }
@@ -1133,11 +1415,17 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setErrorDiag(null);
+    setProjFeedback(null);
     setContentBusy(true);
+    const endpoint = './api/admin/projects';
     try {
+      const imageOutcome = projImageData
+        ? await resolveImageForSubmit(projFilePayload, projImageData, 'projects')
+        : { url: '' };
       const res = await fetchWithTimeout(
         (signal) =>
-          authFetch('./api/admin/projects', {
+          authFetch(endpoint, {
             method: 'POST',
             signal,
             body: JSON.stringify({
@@ -1147,14 +1435,20 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
               description: projDesc,
               objectives: projObj,
               status: projStatus,
-              imageUrl: projImageData || undefined,
+              imageUrl: imageOutcome.url || undefined,
             }),
           }),
         25_000,
       );
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        setErrorMsg(json.error || 'Não foi possível criar o projecto. Tentar novamente.');
+        const diag = await parseApiErrorResponse(
+          res,
+          endpoint,
+          'Criar projecto (POST /api/admin/projects)',
+          'Não foi possível criar o projecto. Tentar novamente.',
+        );
+        setDetailedError(diag.message, diag);
+        setProjFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
         return;
       }
       setProjTitle('');
@@ -1162,12 +1456,26 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       setProjDesc('');
       setProjObj('');
       setProjImageData('');
+      setProjFilePayload(null);
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+      setProjFeedback({
+        kind: 'success',
+        text: 'Projecto publicado com sucesso.',
+        warningText: imageOutcome.uploadDiag
+          ? `Imagem guardada via fallback (falha no bucket Midia): ${imageOutcome.uploadDiag.message}`
+          : undefined,
+        diagnostic: imageOutcome.uploadDiag,
+      });
       showSuccess('Publicação concluída.');
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Não foi possível criar o projecto. Tentar novamente.',
+      const diag = buildExceptionDiagnostic(
+        err,
+        endpoint,
+        'Criar projecto',
+        'Não foi possível criar o projecto. Tentar novamente.',
       );
+      setDetailedError(diag.message, diag);
+      setProjFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
     } finally {
       setContentBusy(false);
     }
@@ -1176,11 +1484,17 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const handleCreateNews = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setErrorDiag(null);
+    setNewsFeedback(null);
     setContentBusy(true);
+    const endpoint = './api/admin/news';
     try {
+      const imageOutcome = newsCoverData
+        ? await resolveImageForSubmit(newsFilePayload, newsCoverData, 'news')
+        : { url: '' };
       const res = await fetchWithTimeout(
         (signal) =>
-          authFetch('./api/admin/news', {
+          authFetch(endpoint, {
             method: 'POST',
             signal,
             body: JSON.stringify({
@@ -1188,26 +1502,46 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
               category: newsCat,
               excerpt: newsExcerpt,
               content: newsContent,
-              coverImage: newsCoverData || null,
+              coverImage: imageOutcome.url || null,
             }),
           }),
         25_000,
       );
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        setErrorMsg(json.error || 'Não foi possível publicar a notícia. Tentar novamente.');
+        const diag = await parseApiErrorResponse(
+          res,
+          endpoint,
+          'Publicar notícia (POST /api/admin/news)',
+          'Não foi possível publicar a notícia. Tentar novamente.',
+        );
+        setDetailedError(diag.message, diag);
+        setNewsFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
         return;
       }
       setNewsTitle('');
       setNewsExcerpt('');
       setNewsContent('');
       setNewsCoverData('');
+      setNewsFilePayload(null);
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+      setNewsFeedback({
+        kind: 'success',
+        text: 'Notícia publicada com sucesso.',
+        warningText: imageOutcome.uploadDiag
+          ? `Imagem guardada via fallback (falha no bucket Midia): ${imageOutcome.uploadDiag.message}`
+          : undefined,
+        diagnostic: imageOutcome.uploadDiag,
+      });
       showSuccess('Publicação concluída.');
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Não foi possível publicar a notícia. Tentar novamente.',
+      const diag = buildExceptionDiagnostic(
+        err,
+        endpoint,
+        'Publicar notícia',
+        'Não foi possível publicar a notícia. Tentar novamente.',
       );
+      setDetailedError(diag.message, diag);
+      setNewsFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
     } finally {
       setContentBusy(false);
     }
@@ -1216,11 +1550,17 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const handleCreateEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setErrorDiag(null);
+    setEvFeedback(null);
     setContentBusy(true);
+    const endpoint = './api/admin/events';
     try {
+      const imageOutcome = evImageData
+        ? await resolveImageForSubmit(evFilePayload, evImageData, 'events')
+        : { url: '' };
       const res = await fetchWithTimeout(
         (signal) =>
-          authFetch('./api/admin/events', {
+          authFetch(endpoint, {
             method: 'POST',
             signal,
             body: JSON.stringify({
@@ -1230,14 +1570,20 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
               location: evLoc,
               maxParticipants: evMax ? Number(evMax) : null,
               description: evDesc,
-              imageUrl: evImageData || null,
+              imageUrl: imageOutcome.url || null,
             }),
           }),
         25_000,
       );
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        setErrorMsg(json.error || 'Não foi possível publicar o evento. Tentar novamente.');
+        const diag = await parseApiErrorResponse(
+          res,
+          endpoint,
+          'Publicar evento (POST /api/admin/events)',
+          'Não foi possível publicar o evento. Tentar novamente.',
+        );
+        setDetailedError(diag.message, diag);
+        setEvFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
         return;
       }
       setEvTitle('');
@@ -1246,74 +1592,139 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       setEvMax('');
       setEvDesc('');
       setEvImageData('');
+      setEvFilePayload(null);
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+      setEvFeedback({
+        kind: 'success',
+        text: 'Evento publicado com sucesso.',
+        warningText: imageOutcome.uploadDiag
+          ? `Imagem guardada via fallback (falha no bucket Midia): ${imageOutcome.uploadDiag.message}`
+          : undefined,
+        diagnostic: imageOutcome.uploadDiag,
+      });
       showSuccess('Evento publicado.');
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Não foi possível publicar o evento. Tentar novamente.',
+      const diag = buildExceptionDiagnostic(
+        err,
+        endpoint,
+        'Publicar evento',
+        'Não foi possível publicar o evento. Tentar novamente.',
       );
+      setDetailedError(diag.message, diag);
+      setEvFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
     } finally {
       setContentBusy(false);
     }
   };
 
   const handleUpdateEventStatus = async (eventId: number, status: string) => {
-    const res = await authFetch(`./api/admin/events/${eventId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status }),
-    });
-    if (res.ok) {
+    const endpoint = `./api/admin/events/${eventId}`;
+    try {
+      const res = await authFetch(endpoint, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      if (!res.ok) {
+        const diag = await parseApiErrorResponse(
+          res,
+          endpoint,
+          'Actualizar estado do evento',
+          'Não foi possível actualizar o estado do evento.',
+        );
+        setDetailedError(diag.message, diag);
+        setEvFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
+        return;
+      }
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
       showSuccess(`Evento actualizado (${status}).`);
+    } catch (err) {
+      const diag = buildExceptionDiagnostic(err, endpoint, 'Actualizar evento', 'Erro ao actualizar evento.');
+      setDetailedError(diag.message, diag);
+      setEvFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
     }
   };
 
   const handleViewRegistrations = async (eventId: number) => {
-    const res = await authFetch(`./api/admin/events/${eventId}/registrations`);
-    if (res.ok) {
+    const endpoint = `./api/admin/events/${eventId}/registrations`;
+    try {
+      const res = await authFetch(endpoint);
+      if (!res.ok) {
+        const diag = await parseApiErrorResponse(res, endpoint, 'Carregar inscrições', 'Erro ao listar inscrições.');
+        setDetailedError(diag.message, diag);
+        return;
+      }
       const json = await res.json();
       setEventRegs({ eventId, rows: json.registrations ?? [] });
+    } catch (err) {
+      const diag = buildExceptionDiagnostic(err, endpoint, 'Carregar inscrições', 'Erro ao listar inscrições.');
+      setDetailedError(diag.message, diag);
     }
   };
 
   const handleCreateGalleryItem = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setErrorDiag(null);
+    setGalFeedback(null);
     if (!galUrl) {
-      setErrorMsg('Seleccione uma fotografia da galeria do dispositivo.');
+      const msg = 'Seleccione uma fotografia da galeria do dispositivo.';
+      setDetailedError(msg);
+      setGalFeedback({ kind: 'error', text: msg });
       return;
     }
     setContentBusy(true);
+    const endpoint = './api/admin/gallery';
     try {
+      const imageOutcome = await resolveImageForSubmit(galFilePayload, galUrl, 'gallery');
       const res = await fetchWithTimeout(
         (signal) =>
-          authFetch('./api/admin/gallery', {
+          authFetch(endpoint, {
             method: 'POST',
             signal,
             body: JSON.stringify({
               title: galTitle,
               album: galAlbum,
               category: galCat,
-              mediaUrl: galUrl,
+              mediaUrl: imageOutcome.url,
               caption: galCaption,
             }),
           }),
         25_000,
       );
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        setErrorMsg(json.error || 'Não foi possível publicar na galeria. Tentar novamente.');
+        const diag = await parseApiErrorResponse(
+          res,
+          endpoint,
+          'Publicar na galeria (POST /api/admin/gallery)',
+          'Não foi possível publicar na galeria. Tentar novamente.',
+        );
+        setDetailedError(diag.message, diag);
+        setGalFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
         return;
       }
       setGalTitle('');
       setGalUrl('');
+      setGalFilePayload(null);
       setGalCaption('');
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
+      setGalFeedback({
+        kind: 'success',
+        text: 'Fotografia publicada na galeria.',
+        warningText: imageOutcome.uploadDiag
+          ? `Imagem guardada via fallback (falha no bucket Midia): ${imageOutcome.uploadDiag.message}`
+          : undefined,
+        diagnostic: imageOutcome.uploadDiag,
+      });
       showSuccess('Fotografia publicada na galeria.');
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Não foi possível publicar na galeria. Tentar novamente.',
+      const diag = buildExceptionDiagnostic(
+        err,
+        endpoint,
+        'Publicar na galeria',
+        'Não foi possível publicar na galeria. Tentar novamente.',
       );
+      setDetailedError(diag.message, diag);
+      setGalFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
     } finally {
       setContentBusy(false);
     }
@@ -1755,8 +2166,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
           </div>
         )}
         {errorMsg && (
-          <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
-            {errorMsg}
+          <div className="mb-4">
+            <DiagnosticFeedbackBox
+              feedback={{ kind: 'error', text: errorMsg, diagnostic: errorDiag ?? undefined }}
+            />
           </div>
         )}
 
@@ -2763,18 +3176,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     />
                   )}
 
-                  {pubFeedback && (
-                    <div
-                      role="status"
-                      className={`rounded-xl border px-4 py-3 text-xs font-semibold ${
-                        pubFeedback.kind === 'success'
-                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                          : 'border-rose-200 bg-rose-50 text-rose-800'
-                      }`}
-                    >
-                      {pubFeedback.text}
-                    </div>
-                  )}
+                  {pubFeedback && <DiagnosticFeedbackBox feedback={pubFeedback} />}
 
                   <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-purple-100">
                     {(pubTitle || pubText || pubImageData) && (
@@ -2819,9 +3221,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   <DevicePhotoPicker
                     value={newsCoverData}
                     onChange={setNewsCoverData}
+                    onFileSelect={setNewsFilePayload}
                     label="Fotografia de Capa (opcional — Galeria do Dispositivo)"
                   />
-                  <button type="submit" className="min-h-[44px] rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white">Publicar Notícia</button>
+                  {newsFeedback && <DiagnosticFeedbackBox feedback={newsFeedback} />}
+                  <button type="submit" disabled={contentBusy} className="min-h-[44px] rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-60">{contentBusy ? 'A publicar...' : 'Publicar Notícia'}</button>
                 </form>
 
                 <div className="rounded-xl border border-stone-200 bg-white p-6 divide-y divide-stone-100">
@@ -2870,15 +3274,17 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   <DevicePhotoPicker
                     value={projImageData}
                     onChange={setProjImageData}
+                    onFileSelect={setProjFilePayload}
                     label="Fotografia do Projecto (opcional — Galeria do Dispositivo)"
                   />
+                  {projFeedback && <DiagnosticFeedbackBox feedback={projFeedback} />}
                   <div className="flex items-center justify-between gap-3">
                     <select value={projStatus} onChange={(e) => setProjStatus(e.target.value)} className="rounded-lg border border-stone-300 px-3 py-2 text-sm">
                       {['Planeado', 'Em execução', 'Suspenso', 'Concluído'].map((s) => (
                         <option key={s} value={s}>{s}</option>
                       ))}
                     </select>
-                    <button type="submit" className="min-h-[44px] rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white">Criar Projecto</button>
+                    <button type="submit" disabled={contentBusy} className="min-h-[44px] rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-60">{contentBusy ? 'A publicar...' : 'Criar Projecto'}</button>
                   </div>
                 </form>
 
@@ -2929,8 +3335,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   <DevicePhotoPicker
                     value={evImageData}
                     onChange={setEvImageData}
+                    onFileSelect={setEvFilePayload}
                     label="Fotografia do Evento (opcional — Galeria do Dispositivo)"
                   />
+                  {evFeedback && <DiagnosticFeedbackBox feedback={evFeedback} />}
                   <button type="submit" disabled={contentBusy} className="min-h-[44px] rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-60">
                     {contentBusy ? 'A publicar...' : 'Publicar Evento'}
                   </button>
@@ -3001,10 +3409,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   <DevicePhotoPicker
                     value={galUrl}
                     onChange={setGalUrl}
+                    onFileSelect={setGalFilePayload}
                     label="Seleccionar Fotografia da Galeria do Dispositivo *"
                   />
-                  <button type="submit" disabled={!galUrl} className="min-h-[44px] rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-50">
-                    Publicar na Galeria
+                  {galFeedback && <DiagnosticFeedbackBox feedback={galFeedback} />}
+                  <button type="submit" disabled={!galUrl || contentBusy} className="min-h-[44px] rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-50">
+                    {contentBusy ? 'A publicar...' : 'Publicar na Galeria'}
                   </button>
                 </form>
 
@@ -3101,18 +3511,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     </div>
                   )}
 
-                  {slideFeedback && (
-                    <div
-                      role="status"
-                      className={`rounded-xl border px-4 py-3 text-xs font-semibold ${
-                        slideFeedback.kind === 'success'
-                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                          : 'border-rose-200 bg-rose-50 text-rose-800'
-                      }`}
-                    >
-                      {slideFeedback.text}
-                    </div>
-                  )}
+                  {slideFeedback && <DiagnosticFeedbackBox feedback={slideFeedback} />}
 
                   <button
                     type="submit"

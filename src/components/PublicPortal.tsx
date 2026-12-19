@@ -46,6 +46,11 @@ import {
   incrementSupabaseView,
   isOwnerAdminEmail,
 } from '../lib/supabaseData';
+import {
+  buildExceptionDiagnostic,
+  formatDiagnosticText,
+  parseApiErrorResponse,
+} from '../lib/supabaseMedia';
 import type { PublicPage } from './Header';
 import type {
   EventItem,
@@ -171,27 +176,42 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     setSummaryOverrides({});
   }, [session?.user.id, session?.user.uid]);
 
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
   const handleConfirmSuperadminDelete = async () => {
     if (!deleteTarget || !isSuperAdmin) return;
     setDeleteLoading(true);
+    setDeleteError(null);
+    const endpoint = `./api/admin/publications/${deleteTarget.entityType}/${deleteTarget.id}`;
     try {
-      const res = await authFetch(
-        `./api/admin/publications/${deleteTarget.entityType}/${deleteTarget.id}`,
-        { method: 'DELETE' },
-      );
+      const res = await authFetch(endpoint, { method: 'DELETE' });
       if (res.ok) {
         setDeleteTarget(null);
+        setDeleteError(null);
         await onRefreshPublic();
         setPortalNotice('Publicação eliminada com sucesso pelo Superadministrador.');
         window.setTimeout(() => setPortalNotice(null), 4000);
       } else {
-        const json = (await res.json().catch(() => ({}))) as { error?: string };
-        setPortalNotice(json.error || 'Não foi possível eliminar esta publicação.');
-        window.setTimeout(() => setPortalNotice(null), 4000);
+        const diag = await parseApiErrorResponse(
+          res,
+          endpoint,
+          `Eliminar ${deleteTarget.entityType}`,
+          'Não foi possível eliminar esta publicação.',
+        );
+        setDeleteError(formatDiagnosticText(diag));
+        setPortalNotice(`${diag.message} (HTTP ${diag.httpStatus ?? '?'}${diag.code ? ` · ${diag.code}` : ''})`);
+        window.setTimeout(() => setPortalNotice(null), 6000);
       }
-    } catch {
-      setPortalNotice('Erro de ligação ao eliminar a publicação.');
-      window.setTimeout(() => setPortalNotice(null), 4000);
+    } catch (err) {
+      const diag = buildExceptionDiagnostic(
+        err,
+        endpoint,
+        `Eliminar ${deleteTarget.entityType}`,
+        'Erro de ligação ao eliminar a publicação.',
+      );
+      setDeleteError(formatDiagnosticText(diag));
+      setPortalNotice(diag.message);
+      window.setTimeout(() => setPortalNotice(null), 6000);
     } finally {
       setDeleteLoading(false);
     }
@@ -3280,7 +3300,10 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
               </h3>
               <button
                 type="button"
-                onClick={() => setDeleteTarget(null)}
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteError(null);
+                }}
                 disabled={deleteLoading}
                 className="flex h-9 w-9 items-center justify-center rounded-full text-stone-500 hover:bg-purple-50"
                 aria-label="Cancelar"
@@ -3293,10 +3316,21 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
               <strong className="text-[#2E1065]">&ldquo;{deleteTarget.title}&rdquo;</strong>? Esta
               acção removerá o conteúdo, comentários e avaliações associadas.
             </p>
+            {deleteError && (
+              <pre
+                role="alert"
+                className="mt-3 whitespace-pre-wrap break-words rounded-xl border border-rose-300 bg-rose-50 p-3 font-mono text-[11px] leading-relaxed text-rose-950"
+              >
+                {deleteError}
+              </pre>
+            )}
             <div className="mt-6 flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5">
               <button
                 type="button"
-                onClick={() => setDeleteTarget(null)}
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setDeleteError(null);
+                }}
                 disabled={deleteLoading}
                 className="min-h-[44px] rounded-full border border-purple-200 bg-white px-5 py-2.5 text-xs font-bold text-[#4C1D95] hover:bg-purple-50"
               >

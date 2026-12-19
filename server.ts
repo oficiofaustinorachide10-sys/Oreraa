@@ -131,19 +131,76 @@ function sanitizeImageSource(value: unknown, maxLen = 8_000_000): string | null 
 
 const ORERA_STORAGE_BUCKET = 'Midia';
 
+interface StorageUploadOutcome {
+  url: string | null;
+  warning?: string;
+  code?: string;
+  httpStatus?: number;
+}
+
+function sanitizeServerDiag(value: unknown, maxLen = 280): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}/g, '[JWT_REDACTED]')
+    .replace(/postgres(?:ql)?:\/\/[^\s'"]+/gi, '[DATABASE_URL_REDACTED]')
+    .trim();
+  return cleaned ? cleaned.slice(0, maxLen) : undefined;
+}
+
+function buildSafeServerError(
+  error: unknown,
+  stage: string,
+  fallbackMessage: string,
+): { error: string; stage: string; code?: string; detail?: string; hint?: string } {
+  const errObj =
+    typeof error === 'object' && error !== null
+      ? (error as { code?: unknown; message?: unknown; detail?: unknown; hint?: unknown; cause?: unknown })
+      : {};
+  const causeObj =
+    typeof errObj.cause === 'object' && errObj.cause !== null
+      ? (errObj.cause as { code?: unknown; message?: unknown; detail?: unknown; hint?: unknown })
+      : {};
+
+  const code = sanitizeServerDiag(errObj.code ?? causeObj.code, 64);
+  const rawMessage = sanitizeServerDiag(errObj.message ?? causeObj.message, 260);
+  const detail = sanitizeServerDiag(errObj.detail ?? causeObj.detail, 260) ?? (rawMessage && rawMessage !== fallbackMessage ? rawMessage : undefined);
+  const hint = sanitizeServerDiag(errObj.hint ?? causeObj.hint, 260);
+
+  return {
+    error: fallbackMessage,
+    stage,
+    ...(code ? { code } : {}),
+    ...(detail ? { detail } : {}),
+    ...(hint ? { hint } : {}),
+  };
+}
+
 async function tryUploadDataUrlToSupabaseStorage(
   source: string | null,
   folder: string,
-): Promise<string | null> {
-  if (!source) return null;
-  if (!source.startsWith('data:image/')) return source;
+): Promise<StorageUploadOutcome> {
+  if (!source) return { url: null };
+  if (!source.startsWith('data:image/')) return { url: source };
 
   const sbUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
   const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-  if (!sbUrl || !serviceKey) return source;
+  if (!sbUrl || !serviceKey) {
+    return {
+      url: source,
+      code: 'SERVER_STORAGE_KEY_MISSING',
+      warning: 'Envio servidor para o bucket Midia ignorado: SUPABASE_SERVICE_ROLE_KEY não está configurada neste ambiente.',
+    };
+  }
 
   const match = source.match(/^data:image\/(jpeg|jpg|png|webp|gif|heic|heif);base64,([A-Za-z0-9+/=]+)$/i);
-  if (!match) return source;
+  if (!match) {
+    return {
+      url: source,
+      code: 'INVALID_IMAGE_DATA',
+      warning: 'Formato de dados de imagem não reconhecido para envio ao bucket Midia.',
+    };
+  }
 
   const extRaw = match[1].toLowerCase();
   const ext = extRaw === 'jpeg' ? 'jpg' : extRaw;
@@ -164,11 +221,25 @@ async function tryUploadDataUrlToSupabaseStorage(
       body: buffer,
     });
     if (!uploadRes.ok) {
-      return source;
+      const errBody = await uploadRes.text().catch(() => '');
+      const cleanDetail = sanitizeServerDiag(errBody, 220);
+      console.error(`Supabase Storage upload failed (${uploadRes.status}) on ${objectPath}:`, cleanDetail);
+      return {
+        url: source,
+        code: `STORAGE_HTTP_${uploadRes.status}`,
+        httpStatus: uploadRes.status,
+        warning: `Falha ao enviar para o bucket "${ORERA_STORAGE_BUCKET}" (HTTP ${uploadRes.status})${cleanDetail ? `: ${cleanDetail}` : ''}`,
+      };
     }
-    return `${sbUrl}/storage/v1/object/public/${ORERA_STORAGE_BUCKET}/${objectPath}`;
-  } catch {
-    return source;
+    return { url: `${sbUrl}/storage/v1/object/public/${ORERA_STORAGE_BUCKET}/${objectPath}` };
+  } catch (err) {
+    const cleanDetail = sanitizeServerDiag(err instanceof Error ? err.message : String(err), 220);
+    console.error(`Supabase Storage upload exception on ${objectPath}:`, cleanDetail);
+    return {
+      url: source,
+      code: 'STORAGE_NETWORK_ERROR',
+      warning: `Excepção ao enviar para o bucket "${ORERA_STORAGE_BUCKET}"${cleanDetail ? `: ${cleanDetail}` : ''}`,
+    };
   }
 }
 
@@ -2956,7 +3027,7 @@ app.post(
       res.status(201).json({ project: created });
     } catch (error) {
       console.error('Create project error:', error);
-      res.status(500).json({ error: 'Erro ao criar projeto.' });
+      res.status(500).json(buildSafeServerError(error, 'POST /api/admin/projects', 'Erro ao criar projeto.'));
     }
   },
 );
@@ -3097,7 +3168,7 @@ app.post(
       res.status(201).json({ article: created });
     } catch (error) {
       console.error('Create news error:', error);
-      res.status(500).json({ error: 'Erro ao publicar notícia.' });
+      res.status(500).json(buildSafeServerError(error, 'POST /api/admin/news', 'Erro ao publicar notícia.'));
     }
   },
 );
@@ -3189,7 +3260,7 @@ app.post(
       res.status(201).json({ event: created });
     } catch (error) {
       console.error('Create event error:', error);
-      res.status(500).json({ error: 'Erro ao criar evento.' });
+      res.status(500).json(buildSafeServerError(error, 'POST /api/admin/events', 'Erro ao criar evento.'));
     }
   },
 );
@@ -3449,7 +3520,7 @@ app.post(
       res.status(201).json({ item: created });
     } catch (error) {
       console.error('Add gallery item error:', error);
-      res.status(500).json({ error: 'Erro ao adicionar fotografia à galeria.' });
+      res.status(500).json(buildSafeServerError(error, 'POST /api/admin/gallery', 'Erro ao adicionar fotografia à galeria.'));
     }
   },
 );
@@ -3631,7 +3702,8 @@ app.post(
         return;
       }
 
-      const storedUrl = await tryUploadDataUrlToSupabaseStorage(sanitizedInputUrl, 'banners');
+      const storageOutcome = await tryUploadDataUrlToSupabaseStorage(sanitizedInputUrl, 'banners');
+      const storedUrl = storageOutcome.url;
       const mediaType = storedUrl ? (textContent ? 'text_photo' : 'image') : 'text';
       const title = rawAlt || caption || 'Banner institucional ORERA';
 
@@ -3669,11 +3741,14 @@ app.post(
           isActive: created.hasConsent,
           createdAt: new Date(created.createdAt).toISOString(),
         },
+        ...(storageOutcome.warning ? { storageWarning: storageOutcome.warning } : {}),
         message: 'Publicação adicionada ao banner principal.',
       });
     } catch (error) {
       console.error('Create hero slide error:', error);
-      res.status(500).json({ error: 'Não foi possível guardar o banner. Tente novamente.' });
+      res.status(500).json(
+        buildSafeServerError(error, 'POST /api/admin/hero-slides', 'Não foi possível guardar o banner. Tente novamente.'),
+      );
     }
   },
 );
@@ -3710,6 +3785,7 @@ app.patch(
       if (typeof req.body?.isActive === 'boolean') {
         updates.hasConsent = req.body.isActive;
       }
+      let storageWarning: string | undefined;
       if (req.body?.image !== undefined || req.body?.mediaUrl !== undefined) {
         const incoming = req.body?.image ?? req.body?.mediaUrl;
         if (incoming === '' || incoming === null) {
@@ -3720,10 +3796,12 @@ app.patch(
         } else {
           const sanitized = sanitizeImageSource(incoming);
           if (!sanitized) {
-            res.status(400).json({ error: 'Formato de imagem inválido.' });
+            res.status(400).json({ error: 'Formato de imagem inválido.', stage: 'PATCH /api/admin/hero-slides/:id' });
             return;
           }
-          const storedUrl = await tryUploadDataUrlToSupabaseStorage(sanitized, 'banners');
+          const storageOutcome = await tryUploadDataUrlToSupabaseStorage(sanitized, 'banners');
+          storageWarning = storageOutcome.warning;
+          const storedUrl = storageOutcome.url;
           if (existing.mediaUrl && existing.mediaUrl !== storedUrl) {
             await tryDeleteSupabaseStorageByUrl(existing.mediaUrl);
           }
@@ -3762,11 +3840,14 @@ app.patch(
           isActive: updated.hasConsent,
           createdAt: new Date(updated.createdAt).toISOString(),
         },
+        ...(storageWarning ? { storageWarning } : {}),
         message: 'Banner actualizado com sucesso.',
       });
     } catch (error) {
       console.error('Update hero slide error:', error);
-      res.status(500).json({ error: 'Não foi possível actualizar o banner.' });
+      res.status(500).json(
+        buildSafeServerError(error, 'PATCH /api/admin/hero-slides/:id', 'Não foi possível actualizar o banner.'),
+      );
     }
   },
 );
@@ -3808,7 +3889,9 @@ app.delete(
       res.json({ ok: true, message: 'Banner eliminado.' });
     } catch (error) {
       console.error('Delete hero slide error:', error);
-      res.status(500).json({ error: 'Não foi possível remover o banner.' });
+      res.status(500).json(
+        buildSafeServerError(error, 'DELETE /api/admin/hero-slides/:id', 'Não foi possível remover o banner.'),
+      );
     }
   },
 );
@@ -3827,19 +3910,22 @@ app.post(
       const rawText = sanitizeText(req.body?.text ?? req.body?.content, 8000);
       const rawImageInput = req.body?.imageUrl ?? req.body?.imageData;
       const sanitizedImage = rawImageInput ? sanitizeImageSource(rawImageInput) : null;
-      const safeImage =
-        mode === 'text' ? null : await tryUploadDataUrlToSupabaseStorage(sanitizedImage, 'publications');
+      const storageOutcome =
+        mode === 'text'
+          ? { url: null as string | null }
+          : await tryUploadDataUrlToSupabaseStorage(sanitizedImage, 'publications');
+      const safeImage = storageOutcome.url;
 
       if (mode === 'text' && !rawText && !rawTitle) {
-        res.status(400).json({ error: 'Escreva um texto para publicar.' });
+        res.status(400).json({ error: 'Escreva um texto para publicar.', stage: 'POST /api/admin/publications' });
         return;
       }
       if (mode === 'photo' && !safeImage) {
-        res.status(400).json({ error: 'Seleccione uma fotografia válida da galeria do dispositivo.' });
+        res.status(400).json({ error: 'Seleccione uma fotografia válida da galeria do dispositivo.', stage: 'POST /api/admin/publications' });
         return;
       }
       if (mode === 'text_photo' && (!safeImage || (!rawText && !rawTitle))) {
-        res.status(400).json({ error: 'Escreva um texto e seleccione uma fotografia para este modo.' });
+        res.status(400).json({ error: 'Escreva um texto e seleccione uma fotografia para este modo.', stage: 'POST /api/admin/publications' });
         return;
       }
 
@@ -3913,11 +3999,14 @@ app.post(
       res.status(201).json({
         publication: created,
         mode,
+        ...(storageOutcome.warning ? { storageWarning: storageOutcome.warning } : {}),
         message: 'Publicação concluída.',
       });
     } catch (error) {
       console.error('Superadmin quick publish error:', error);
-      res.status(500).json({ error: 'Não foi possível publicar. Tentar novamente.' });
+      res.status(500).json(
+        buildSafeServerError(error, 'POST /api/admin/publications', 'Não foi possível publicar. Tentar novamente.'),
+      );
     }
   },
 );
@@ -4015,7 +4104,9 @@ app.delete(
       res.json({ ok: true, message: 'Publicação eliminada permanentemente.' });
     } catch (error) {
       console.error('Universal delete publication error:', error);
-      res.status(500).json({ error: 'Erro ao eliminar publicação.' });
+      res.status(500).json(
+        buildSafeServerError(error, 'DELETE /api/admin/publications/:entityType/:id', 'Erro ao eliminar publicação.'),
+      );
     }
   },
 );
