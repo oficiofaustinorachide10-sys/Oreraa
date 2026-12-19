@@ -8,7 +8,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  authFetch,
   ensureAuthInitialized,
   formatGoogleAuthError,
   getDirectGoogleAuthUrl,
@@ -125,33 +124,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     e.preventDefault();
     setErrorMsg(null);
     setSuccessMsg(null);
+    if (!session?.user.uid) {
+      setErrorMsg('Entre primeiro com a sua conta Google para submeter a candidatura.');
+      return;
+    }
     try {
-      const res = await authFetch('./api/memberships/apply', {
-        method: 'POST',
-        body: JSON.stringify({ memberType, motivation, skills }),
-      });
-      const ct = res.headers.get('content-type') || '';
-      if (ct.includes('application/json')) {
-        const data = await res.json();
-        if (!res.ok) {
-          setErrorMsg(data.error || 'Erro ao submeter candidatura.');
-        } else {
-          setSuccessMsg(data.message);
-          await onSessionRefresh();
-        }
-        return;
-      }
-      throw new Error('Static deployment fallback');
-    } catch {
-      if (session?.user.uid) {
-        await applySupabaseMembership(session.user.uid, memberType, motivation, skills);
-        setSuccessMsg(
-          'Candidatura a membro registada! O seu cartão ficará em estado Candidato Pendente até aprovação da administração.',
-        );
-        await onSessionRefresh();
-      } else {
-        setErrorMsg('Erro de ligação ao servidor.');
-      }
+      await applySupabaseMembership(session.user.uid, memberType, motivation, skills);
+      setSuccessMsg(
+        'Candidatura a membro registada no Supabase! O seu cartão ficará em estado Candidato Pendente até aprovação da administração.',
+      );
+      await onSessionRefresh();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao submeter candidatura no Supabase. Verifique a sessão e as políticas RLS.',
+      );
     }
   };
 

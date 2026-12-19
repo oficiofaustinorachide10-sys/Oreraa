@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Session as SupabaseSession, User as SupabaseUser } from '@supabase/supabase-js';
 import { CheckCircle2, RefreshCw, Search, Sparkles, User, X } from 'lucide-react';
 import {
-  authFetch,
   getCurrentAuthUser,
   hasActiveAuthSession,
   isEmbeddedPreview,
@@ -18,11 +17,16 @@ import {
   saveSupabaseProfileDetails,
   sendSupabaseWelcomeEmail,
   subscribeActiveMembersRealtime,
-  subscribeExpressRealtime,
   subscribeGlobalEngagementRealtime,
   syncSupabaseProfile,
 } from './lib/supabaseData';
 import { subscribePublicationsAndBannersRealtime } from './lib/supabaseMedia';
+import {
+  loadPublicBootstrapFromSupabase,
+  loadUserNotificationsSupabase,
+  markAllNotificationsReadSupabase,
+  markNotificationReadSupabase,
+} from './lib/supabaseService';
 import { AdminWelcomeScreen } from './components/AdminWelcomeScreen';
 import { AdminWorkspace } from './components/AdminWorkspace';
 import { AuthModal } from './components/AuthModal';
@@ -165,10 +169,33 @@ export default function App() {
   const [memberInitialTab, setMemberInitialTab] = useState<MemberTab>('overview');
   const [initialChatGroupId, setInitialChatGroupId] = useState<number | null>(null);
   const [activePublicPage, setActivePublicPage] = useState<PublicPage>('home');
+  const publicPageHistoryRef = useRef<PublicPage[]>([]);
   const [deepLinkTarget, setDeepLinkTarget] = useState<{
     entityType: PublicationEntityType | 'activity' | 'announcement';
     entityId: number;
   } | null>(null);
+
+  const navigatePublicPage = useCallback((nextPage: PublicPage) => {
+    setActivePublicPage((curr) => {
+      if (curr === nextPage) return curr;
+      publicPageHistoryRef.current = [...publicPageHistoryRef.current.slice(-12), curr];
+      return nextPage;
+    });
+  }, []);
+
+  const goBackPublicPage = useCallback(() => {
+    const history = publicPageHistoryRef.current;
+    if (history.length === 0) {
+      setActivePublicPage('home');
+    } else {
+      const previous = history[history.length - 1];
+      publicPageHistoryRef.current = history.slice(0, -1);
+      setActivePublicPage(previous);
+    }
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
 
   const [sosOpen, setSosOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
@@ -223,27 +250,10 @@ export default function App() {
     [],
   );
 
-  const refreshActiveMembersCount = useCallback(async (backendCount?: number) => {
+  const refreshActiveMembersCount = useCallback(async (hintCount?: number) => {
     const sbCount = await fetchSupabaseActiveMembersCount();
-    let apiCount = backendCount;
-
-    if (typeof apiCount !== 'number') {
-      try {
-        const res = await fetch('./api/public/stats');
-        const ct = res.headers.get('content-type') || '';
-        if (res.ok && ct.includes('application/json')) {
-          const json = (await res.json()) as { activeMembersCount?: number };
-          if (typeof json.activeMembersCount === 'number') {
-            apiCount = json.activeMembersCount;
-          }
-        }
-      } catch {
-        // Static deploy without /api
-      }
-    }
-
-    if (typeof apiCount === 'number' || typeof sbCount === 'number') {
-      setActiveMembersCount(Math.max(apiCount ?? 0, sbCount ?? 0));
+    if (typeof hintCount === 'number' || typeof sbCount === 'number') {
+      setActiveMembersCount(Math.max(hintCount ?? 0, sbCount ?? 0));
     }
   }, []);
 
@@ -251,21 +261,11 @@ export default function App() {
     async (uidOverride?: string | null) => {
       try {
         setPublicError(null);
-        const signedIn = await hasActiveAuthSession();
-        let nextData: PublicBootstrapData = FALLBACK_PUBLIC_DATA;
+        const res = await loadPublicBootstrapFromSupabase(FALLBACK_PUBLIC_DATA);
+        let nextData: PublicBootstrapData = res.data ?? FALLBACK_PUBLIC_DATA;
 
-        try {
-          const res = signedIn
-            ? await authFetch('./api/public/bootstrap').catch(() =>
-                fetch('./api/public/bootstrap'),
-              )
-            : await fetch('./api/public/bootstrap');
-          const contentType = res.headers.get('content-type') || '';
-          if (res.ok && contentType.includes('application/json')) {
-            nextData = (await res.json()) as PublicBootstrapData;
-          }
-        } catch {
-          nextData = FALLBACK_PUBLIC_DATA;
+        if (!res.ok && res.error) {
+          setPublicError(res.error);
         }
 
         const currentUid = uidOverride ?? authUser?.id ?? null;
@@ -291,7 +291,8 @@ export default function App() {
 
         setPublicData(nextData);
         await refreshActiveMembersCount(nextData.activeMembersCount);
-      } catch {
+      } catch (err) {
+        console.warn('Public bootstrap failed:', err);
         setPublicData(FALLBACK_PUBLIC_DATA);
       } finally {
         setLoadingPublic(false);
@@ -360,72 +361,67 @@ export default function App() {
     [session],
   );
 
-  const refreshNotifications = useCallback(async () => {
-    const signedIn = await hasActiveAuthSession();
-    if (!signedIn) {
-      setNotifications([]);
-      setUnreadCount(0);
-      syncAppIconBadge(0);
-      return;
-    }
-    try {
-      const res = await authFetch('./api/notifications/me');
-      const ct = res.headers.get('content-type') || '';
-      if (res.ok && ct.includes('application/json')) {
-        const data = (await res.json()) as {
-          notifications: NotificationItem[];
-          unreadCount: number;
-        };
-        const items = data.notifications ?? [];
-        const nextUnread = data.unreadCount ?? 0;
+  const refreshNotifications = useCallback(
+    async (uidOverride?: string | null) => {
+      const uid = uidOverride ?? authUser?.id ?? (await getCurrentAuthUser())?.id ?? null;
+      if (!uid) {
+        setNotifications([]);
+        setUnreadCount(0);
+        syncAppIconBadge(0);
+        return;
+      }
+      const res = await loadUserNotificationsSupabase(uid);
+      if (!res.ok || !res.data) {
+        return;
+      }
+      const items = res.data.notifications ?? [];
+      const nextUnread = res.data.unreadCount ?? 0;
 
-        if (
-          seenNotifIdsRef.current.size > 0 &&
-          typeof window !== 'undefined' &&
-          'Notification' in window &&
-          Notification.permission === 'granted'
-        ) {
-          for (const item of items) {
-            if (!item.isRead && !seenNotifIdsRef.current.has(item.id)) {
-              if (navigator.serviceWorker?.controller) {
-                navigator.serviceWorker.controller.postMessage({
-                  type: 'SHOW_NOTIFICATION',
-                  title: item.title,
+      if (
+        seenNotifIdsRef.current.size > 0 &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted'
+      ) {
+        for (const item of items) {
+          if (!item.isRead && !seenNotifIdsRef.current.has(item.id)) {
+            if (navigator.serviceWorker?.controller) {
+              navigator.serviceWorker.controller.postMessage({
+                type: 'SHOW_NOTIFICATION',
+                title: item.title,
+                body: item.message,
+                targetType: item.targetType || '',
+                targetId: item.targetId || '',
+                notificationId: item.id,
+                badgeCount: nextUnread,
+              });
+            } else {
+              try {
+                const n = new Notification(item.title, {
                   body: item.message,
-                  targetType: item.targetType || '',
-                  targetId: item.targetId || '',
-                  notificationId: item.id,
-                  badgeCount: nextUnread,
+                  icon: './pwa-192x192.png',
+                  badge: './pwa-192x192.png',
                 });
-              } else {
-                try {
-                  const n = new Notification(item.title, {
-                    body: item.message,
-                    icon: './pwa-192x192.png',
-                    badge: './pwa-192x192.png',
-                  });
-                  n.onclick = () => {
-                    window.focus();
-                    routeByTarget(item.targetType, item.targetId, item.type);
-                  };
-                } catch {
-                  // Ignore Notification construction errors
-                }
+                n.onclick = () => {
+                  window.focus();
+                  routeByTarget(item.targetType, item.targetId, item.type);
+                };
+              } catch {
+                // Ignore Notification construction errors
               }
             }
           }
         }
-        for (const item of items) {
-          seenNotifIdsRef.current.add(item.id);
-        }
-        setNotifications(items);
-        setUnreadCount(nextUnread);
-        syncAppIconBadge(nextUnread);
       }
-    } catch {
-      // Static environment without /api/notifications/me
-    }
-  }, [routeByTarget]);
+      for (const item of items) {
+        seenNotifIdsRef.current.add(item.id);
+      }
+      setNotifications(items);
+      setUnreadCount(nextUnread);
+      syncAppIconBadge(nextUnread);
+    },
+    [authUser?.id, routeByTarget],
+  );
 
   const handleMarkNotificationRead = useCallback(
     async (id: number) => {
@@ -437,19 +433,22 @@ export default function App() {
         syncAppIconBadge(next);
         return next;
       });
-      await authFetch(`./api/notifications/${id}/read`, { method: 'PATCH' }).catch(() => {});
+      await markNotificationReadSupabase(id);
       await refreshNotifications();
     },
     [refreshNotifications],
   );
 
   const handleMarkAllNotificationsRead = useCallback(async () => {
+    const uid = authUser?.id;
     setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
     setUnreadCount(0);
     syncAppIconBadge(0);
-    await authFetch('./api/notifications/read-all', { method: 'PATCH' }).catch(() => {});
-    await refreshNotifications();
-  }, [refreshNotifications]);
+    if (uid) {
+      await markAllNotificationsReadSupabase(uid);
+      await refreshNotifications(uid);
+    }
+  }, [authUser?.id, refreshNotifications]);
 
   const handleSelectNotification = useCallback(
     async (notif: NotificationItem) => {
@@ -485,107 +484,81 @@ export default function App() {
         setAuthUser(sbUser);
 
         try {
-          const sbOutcome = await syncSupabaseProfile(sbUser);
+          const [sbOutcome, sbMemberBundle, notifRes] = await Promise.all([
+            syncSupabaseProfile(sbUser),
+            fetchSupabaseMemberBundle(sbUser.id),
+            loadUserNotificationsSupabase(sbUser.id),
+          ]);
 
-          let backendSession: SessionData | null = null;
-          for (let attempt = 0; attempt < 2 && !backendSession; attempt++) {
-            try {
-              const res = await authFetch('./api/me');
-              const ct = res.headers.get('content-type') || '';
-              if (res.ok && ct.includes('application/json')) {
-                backendSession = (await res.json()) as SessionData;
-              }
-            } catch {
-              if (attempt === 0) {
-                await new Promise((r) => setTimeout(r, 250));
-              }
-            }
-          }
-
-          const resolvedProfileCompleted = Boolean(
-            sbOutcome.profile.profile_completed || backendSession?.user.profileCompleted,
-          );
-          const resolvedDisplayName =
-            (sbOutcome.profile.profile_completed
-              ? sbOutcome.profile.display_name
-              : backendSession?.user.displayName) || sbOutcome.profile.display_name;
-          const resolvedAvatar =
-            sbOutcome.profile.avatar_url || backendSession?.user.avatarUrl || '';
+          const resolvedProfileCompleted = Boolean(sbOutcome.profile.profile_completed);
+          const resolvedDisplayName = sbOutcome.profile.display_name || sbUser.email || 'Utilizador';
+          const resolvedAvatar = sbOutcome.profile.avatar_url || '';
           const ownerAdmin = isOwnerAdminEmail(sbUser.email);
-          const candidateRole = backendSession?.user.role || sbOutcome.profile.role || 'visitante';
+          const candidateRole = sbOutcome.profile.role || 'visitante';
           const resolvedRole = (ownerAdmin
             ? 'superadministrador'
             : candidateRole === 'superadministrador' || candidateRole === 'administrador'
               ? 'visitante'
               : candidateRole) as AppRole;
 
-          const sbMemberBundle = !backendSession
-            ? await fetchSupabaseMemberBundle(sbUser.id)
-            : null;
           const resolvedCard =
-            backendSession?.card ??
             sbMemberBundle?.card ??
-            (ownerAdmin && !backendSession ? createStaticAdminDemoCard(sbUser.id) : null);
+            (ownerAdmin ? createStaticAdminDemoCard(sbUser.id) : null);
 
-          const mergedSession: SessionData = backendSession
-            ? {
-                ...backendSession,
-                user: {
-                  ...backendSession.user,
-                  uid: sbUser.id,
-                  displayName: resolvedDisplayName,
-                  avatarUrl: resolvedAvatar || backendSession.user.avatarUrl,
-                  role: resolvedRole,
-                  profileCompleted: resolvedProfileCompleted,
-                  adminWelcomeSeen: backendSession.user.adminWelcomeSeen,
-                  notificationPermissionStatus:
-                    backendSession.user.notificationPermissionStatus ??
-                    sbOutcome.profile.notification_permission_status,
-                },
-                needsDisplayNameSetup: !resolvedProfileCompleted,
-                needsAdminWelcome:
-                  resolvedRole === 'superadministrador' &&
-                  Boolean(backendSession.needsAdminWelcome) &&
-                  !backendSession.user.adminWelcomeSeen,
-                isReturningUser: resolvedProfileCompleted,
-              }
-            : {
-                user: {
-                  id: 0,
-                  uid: sbUser.id,
-                  email: sbOutcome.profile.email || sbUser.email || '',
-                  displayName: resolvedDisplayName,
-                  avatarUrl: resolvedAvatar || null,
-                  phone: sbOutcome.profile.phone || null,
-                  province: null,
-                  district: null,
-                  bio: null,
-                  role: resolvedRole,
-                  photoConsent: false,
-                  isMinor: false,
-                  guardianConsent: false,
-                  profileCompleted: resolvedProfileCompleted,
-                  adminWelcomeSeen: false,
-                  notificationPermissionStatus:
-                    sbOutcome.profile.notification_permission_status,
-                  notificationPrefs: {
-                    emailAlerts: sbOutcome.profile.email_notifications ?? true,
-                    eventAlerts: true,
-                    activityAlerts: true,
-                  },
-                  createdAt: sbOutcome.profile.created_at || new Date().toISOString(),
-                },
-                membership: sbMemberBundle?.membership ?? null,
-                card: resolvedCard,
-                partner: null,
-                unreadNotifications: 0,
-                needsDisplayNameSetup: !resolvedProfileCompleted,
-                needsAdminWelcome: false,
-                isReturningUser: resolvedProfileCompleted,
-              };
+          let adminWelcomeSeen = false;
+          try {
+            adminWelcomeSeen =
+              window.localStorage.getItem(`orera_admin_welcome_seen_${sbUser.id}`) === '1';
+          } catch {
+            adminWelcomeSeen = false;
+          }
+
+          const profileExt = sbOutcome.profile as unknown as Record<string, unknown>;
+          const mergedSession: SessionData = {
+            user: {
+              id: 0,
+              uid: sbUser.id,
+              email: sbOutcome.profile.email || sbUser.email || '',
+              displayName: resolvedDisplayName,
+              avatarUrl: resolvedAvatar || null,
+              phone: sbOutcome.profile.phone || null,
+              province: (profileExt.province as string | null) ?? null,
+              district: (profileExt.district as string | null) ?? null,
+              bio: (profileExt.bio as string | null) ?? null,
+              role: resolvedRole,
+              photoConsent: Boolean(profileExt.photo_consent),
+              isMinor: Boolean(profileExt.is_minor),
+              guardianConsent: Boolean(profileExt.guardian_consent),
+              profileCompleted: resolvedProfileCompleted,
+              adminWelcomeSeen,
+              notificationPermissionStatus: sbOutcome.profile.notification_permission_status,
+              notificationPrefs: {
+                emailAlerts: sbOutcome.profile.email_notifications ?? true,
+                eventAlerts: true,
+                activityAlerts: true,
+              },
+              createdAt: sbOutcome.profile.created_at || new Date().toISOString(),
+            },
+            membership: sbMemberBundle?.membership ?? null,
+            card: resolvedCard,
+            partner: null,
+            unreadNotifications: notifRes.data?.unreadCount ?? 0,
+            needsDisplayNameSetup: !resolvedProfileCompleted,
+            needsAdminWelcome:
+              resolvedRole === 'superadministrador' && !adminWelcomeSeen && resolvedProfileCompleted,
+            isReturningUser: resolvedProfileCompleted,
+          };
 
           setSession(mergedSession);
           setAuthOpen(false);
+          if (notifRes.ok && notifRes.data) {
+            setNotifications(notifRes.data.notifications);
+            setUnreadCount(notifRes.data.unreadCount);
+            syncAppIconBadge(notifRes.data.unreadCount);
+            for (const item of notifRes.data.notifications) {
+              seenNotifIdsRef.current.add(item.id);
+            }
+          }
 
           if (!resolvedProfileCompleted) {
             setOnboardingOpen(true);
@@ -609,7 +582,6 @@ export default function App() {
           }
 
           await Promise.all([
-            refreshNotifications(),
             fetchPublicBootstrap(sbUser.id),
             refreshActiveMembersCount(),
           ]);
@@ -623,7 +595,7 @@ export default function App() {
       refreshInFlightRef.current = task;
       return task;
     },
-    [fetchPublicBootstrap, refreshActiveMembersCount, refreshNotifications, showWelcomeToast],
+    [fetchPublicBootstrap, refreshActiveMembersCount, showWelcomeToast],
   );
 
   const refreshSession = useCallback(async () => {
@@ -638,31 +610,7 @@ export default function App() {
       notificationPermissionStatus: payload.notificationPermissionStatus,
     });
 
-    let expressWelcomed = false;
-    try {
-      await authFetch('./api/me/profile', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          displayName: saved.display_name,
-          phone: payload.phone,
-          province: payload.province,
-          district: payload.district,
-          isMinor: payload.isMinor,
-          guardianConsent: payload.guardianConsent,
-          notificationPermissionStatus: payload.notificationPermissionStatus,
-        }),
-      });
-      const emailRes = await authFetch('./api/auth/welcome-email', {
-        method: 'POST',
-      });
-      expressWelcomed = emailRes.ok;
-    } catch {
-      // Static mode skips Express PATCH
-    }
-
-    if (!expressWelcomed) {
-      await sendSupabaseWelcomeEmail(authUser, saved.display_name);
-    }
+    await sendSupabaseWelcomeEmail(authUser, saved.display_name).catch(() => null);
 
     setSession((prev) =>
       prev
@@ -693,18 +641,20 @@ export default function App() {
 
     showWelcomeToast(
       `Bem-vinda(o) à ORERA, ${saved.display_name}!`,
-      'A sua conta foi criada na aplicação oficial e o e-mail de boas-vindas foi enviado.',
+      'A sua conta foi configurada directamente no Supabase.',
       saved.avatar_url,
     );
     await refreshActiveMembersCount();
-    await refreshNotifications();
+    await refreshNotifications(authUser.id);
   };
 
   const handleStartSuperAdminMonitoring = async () => {
-    try {
-      await authFetch('./api/admin/welcome-complete', { method: 'POST' });
-    } catch {
-      // Continue cleanly even if offline
+    if (authUser?.id) {
+      try {
+        window.localStorage.setItem(`orera_admin_welcome_seen_${authUser.id}`, '1');
+      } catch {
+        // Ignore storage error
+      }
     }
     setAdminWelcomeDismissed(true);
     setSession((prev) =>
@@ -818,7 +768,7 @@ export default function App() {
     return () => unsub();
   }, [isMobileAppRuntime, syncAuthenticatedSession]);
 
-  // Real-time subscriptions for Active Members, Live Feed, Engagement & Instant Notifications
+  // Real-time subscriptions via Supabase Realtime (Active Members, Live Feed, Engagement)
   useEffect(() => {
     if (!isMobileAppRuntime) return;
     const uid = authUser?.id ?? null;
@@ -831,26 +781,16 @@ export default function App() {
     const unsubMedia = subscribePublicationsAndBannersRealtime(() => {
       void fetchPublicBootstrap(uid);
     });
-    const unsubSse = subscribeExpressRealtime((evt) => {
-      if (evt.topic === 'feed' || evt.topic === 'engagement') {
-        void fetchPublicBootstrap(uid);
-      }
-      if (evt.topic === 'notification') {
-        void refreshNotifications();
-      }
-    });
     return () => {
       unsubMembers();
       unsubEngagement();
       unsubMedia();
-      unsubSse();
     };
   }, [
     authUser?.id,
     fetchPublicBootstrap,
     isMobileAppRuntime,
     refreshActiveMembersCount,
-    refreshNotifications,
   ]);
 
   // Android hardware / browser back button handling inside mobile app runtime
@@ -890,13 +830,13 @@ export default function App() {
         return;
       }
       if (activePublicPage !== 'home') {
-        setActivePublicPage('home');
+        goBackPublicPage();
       }
     };
 
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [isMobileAppRuntime, sosOpen, authOpen, searchOpen, verifyToken, activeArea, activePublicPage]);
+  }, [isMobileAppRuntime, sosOpen, authOpen, searchOpen, verifyToken, activeArea, activePublicPage, goBackPublicPage]);
 
   // If opened inside the installed app with ?auth=google, launch direct redirect login automatically
   useEffect(() => {
@@ -993,7 +933,7 @@ export default function App() {
         activeMembersCount={activeMembersCount}
         notifications={notifications}
         unreadCount={unreadCount}
-        onNavigatePublic={setActivePublicPage}
+        onNavigatePublic={navigatePublicPage}
         onSelectArea={(area) => {
           setMemberInitialTab('overview');
           setActiveArea(area);
@@ -1109,7 +1049,8 @@ export default function App() {
                 session={session}
                 deepLinkTarget={deepLinkTarget}
                 onClearDeepLink={() => setDeepLinkTarget(null)}
-                onNavigate={setActivePublicPage}
+                onNavigate={navigatePublicPage}
+                onBack={goBackPublicPage}
                 onOpenSOS={() => setSosOpen(true)}
                 onOpenAuth={() => setAuthOpen(true)}
                 onOpenProfile={() => {
@@ -1157,7 +1098,7 @@ export default function App() {
         <div className="hidden lg:block">
           <Footer
             settings={publicData.settings}
-            onNavigatePublic={setActivePublicPage}
+            onNavigatePublic={navigatePublicPage}
             onOpenSOS={() => setSosOpen(true)}
             onOpenAuth={() => setAuthOpen(true)}
           />
@@ -1170,7 +1111,7 @@ export default function App() {
         memberTab={memberInitialTab}
         session={session}
         unreadCount={unreadCount}
-        onNavigatePublic={setActivePublicPage}
+        onNavigatePublic={navigatePublicPage}
         onSelectArea={(area) => {
           setMemberInitialTab('overview');
           setActiveArea(area);
@@ -1253,7 +1194,7 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setActiveArea('public');
-                      setActivePublicPage(res.page);
+                      navigatePublicPage(res.page);
                       setSearchOpen(false);
                       setSearchQuery('');
                       window.scrollTo({ top: 0, behavior: 'smooth' });

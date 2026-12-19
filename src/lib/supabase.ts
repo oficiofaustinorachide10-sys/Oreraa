@@ -45,28 +45,14 @@ export async function ensureSupabaseClient(): Promise<SupabaseClient | null> {
   if (client) return client;
   if (runtimeInitPromise) return runtimeInitPromise;
 
-  runtimeInitPromise = (async () => {
-    try {
-      const res = await fetch('./api/auth/config');
-      const contentType = res.headers.get('content-type') || '';
-      if (!res.ok || !contentType.includes('application/json')) {
-        return null;
-      }
-      const data = (await res.json()) as {
-        configured?: boolean;
-        supabaseUrl?: string | null;
-        supabaseAnonKey?: string | null;
-      };
-      if (data.configured && data.supabaseUrl && data.supabaseAnonKey) {
-        client = createSupabaseInstance(data.supabaseUrl, data.supabaseAnonKey);
-      }
-      return client;
-    } catch {
-      return null;
-    } finally {
-      runtimeInitPromise = null;
-    }
-  })();
+  runtimeInitPromise = Promise.resolve(null).finally(() => {
+    runtimeInitPromise = null;
+  });
+
+  if (buildUrl && buildAnonKey) {
+    client = createSupabaseInstance(buildUrl, buildAnonKey);
+    return client;
+  }
 
   return runtimeInitPromise;
 }

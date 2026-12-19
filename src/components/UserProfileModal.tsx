@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { MapPin, RefreshCw, ShieldCheck, User, UserCheck, UserPlus, X } from 'lucide-react';
-import { authFetch } from '../lib/authClient';
+import {
+  loadPublicUserProfileByNumericOrUidSupabase,
+  toggleFollowSupabase,
+} from '../lib/supabaseService';
 import type { PublicUserProfile, SessionData } from '../types/orera';
 
 interface UserProfileModalProps {
@@ -35,7 +38,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   onClose,
   onRequireAuth,
 }) => {
-  const [profile, setProfile] = useState<PublicUserProfile | null>(null);
+  const [profile, setProfile] = useState<(PublicUserProfile & { uid: string }) | null>(null);
   const [loading, setLoading] = useState(false);
   const [togglingFollow, setTogglingFollow] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,23 +47,18 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const url = `./api/users/${id}/profile`;
-      const res = session ? await authFetch(url).catch(() => fetch(url)) : await fetch(url);
-      const ct = res.headers.get('content-type') || '';
-      if (res.ok && ct.includes('application/json')) {
-        const json = (await res.json()) as { profile?: PublicUserProfile };
-        if (json.profile) {
-          setProfile(json.profile);
-          return;
-        }
+      const res = await loadPublicUserProfileByNumericOrUidSupabase(id, session?.user.uid ?? null);
+      if (res.ok && res.data) {
+        setProfile(res.data);
+        return;
       }
-      setError('Não foi possível carregar os dados deste perfil.');
+      setError(res.error || 'Não foi possível carregar os dados deste perfil.');
     } catch {
-      setError('Erro de ligação ao carregar o perfil.');
+      setError('Erro de ligação ao carregar o perfil no Supabase.');
     } finally {
       setLoading(false);
     }
-  }, [session]);
+  }, [session?.user.uid]);
 
   useEffect(() => {
     if (userId && userId > 0) {
@@ -72,10 +70,12 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
 
   if (!userId) return null;
 
-  const isOwnProfile = Boolean(session && session.user.id === userId);
+  const isOwnProfile = Boolean(
+    session && (session.user.id === userId || (profile && session.user.uid === profile.uid)),
+  );
 
   const handleToggleFollow = async () => {
-    if (!session) {
+    if (!session?.user.uid) {
       onRequireAuth();
       return;
     }
@@ -84,32 +84,23 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
     setTogglingFollow(true);
     setError(null);
     try {
-      const endpoint = profile.isFollowing
-        ? `./api/users/${profile.id}/unfollow`
-        : `./api/users/${profile.id}/follow`;
-      const method = profile.isFollowing ? 'DELETE' : 'POST';
-      const res = await authFetch(endpoint, { method });
-      const ct = res.headers.get('content-type') || '';
-      if (res.ok && ct.includes('application/json')) {
-        const json = (await res.json()) as {
-          isFollowing?: boolean;
-          followersCount?: number;
-        };
+      const res = await toggleFollowSupabase(
+        session.user.uid,
+        profile.uid,
+        Boolean(profile.isFollowing),
+      );
+      if (res.ok && res.data) {
         setProfile((prev) =>
           prev
             ? {
                 ...prev,
-                isFollowing: Boolean(json.isFollowing),
-                followersCount:
-                  typeof json.followersCount === 'number'
-                    ? json.followersCount
-                    : prev.followersCount,
+                isFollowing: res.data!.isFollowing,
+                followersCount: res.data!.followersCount,
               }
             : null,
         );
       } else {
-        const errJson = ct.includes('application/json') ? await res.json().catch(() => ({})) : {};
-        setError((errJson as { error?: string }).error || 'Não foi possível actualizar.');
+        setError(res.error || 'Não foi possível actualizar.');
       }
     } catch {
       setError('Erro ao actualizar ligação com este perfil.');

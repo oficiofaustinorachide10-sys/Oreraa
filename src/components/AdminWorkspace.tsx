@@ -9,7 +9,6 @@ import {
   Calendar,
   Camera,
   CheckCircle2,
-  ChevronDown,
   ChevronRight,
   Clock,
   Copy,
@@ -46,17 +45,49 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { authFetch, logOut } from '../lib/authClient';
+import { getCurrentAuthUser, logOut } from '../lib/authClient';
 import { resolveAssetUrl } from '../lib/assets';
-import { subscribeExpressRealtime } from '../lib/supabaseData';
+import {
+  deleteSupabaseComment,
+  saveSupabaseProfileDetails,
+} from '../lib/supabaseData';
 import {
   buildExceptionDiagnostic,
-  fetchWithTimeout,
+  createSupabaseBanner,
+  createSupabasePublication,
   formatDiagnosticText,
-  parseApiErrorResponse,
+  subscribePublicationsAndBannersRealtime,
+  updateSupabaseBanner,
   uploadMediaToSupabaseStorage,
   type DiagnosticInfo,
 } from '../lib/supabaseMedia';
+import {
+  createActivitySupabase,
+  createAnnouncementSupabase,
+  createChatGroupSupabase,
+  createDocumentSupabase,
+  createEventSupabase,
+  createGalleryItemSupabase,
+  createNewsSupabase,
+  createProjectSupabase,
+  createResponsibleEntitySupabase,
+  createSupportingCompanySupabase,
+  decideModerationCaseSupabase,
+  deleteResponsibleEntitySupabase,
+  deleteSupportingCompanySupabase,
+  deleteUniversalEntitySupabase,
+  exportAdminCsvSupabase,
+  loadAllAdminDataSupabase,
+  loadEventRegistrationsSupabase,
+  saveOrganizationSettingsSupabase,
+  toggleResponsibleEntitySupabase,
+  toggleSupportingCompanySupabase,
+  updateEventStatusSupabase,
+  updateMemberCardStatusSupabase,
+  updateMembershipStatusSupabase,
+  updateSosRequestSupabase,
+  updateUserRoleSupabase,
+} from '../lib/supabaseService';
 import { DevicePhotoPicker, type SelectedPhotoPayload } from './DevicePhotoPicker';
 import type {
   AiAuditLogItem,
@@ -121,6 +152,21 @@ type AdminTab =
   | 'security'
   | 'settings';
 
+type AdminRoute =
+  | { view: 'hub' }
+  | { view: 'group'; groupTitle: string }
+  | { view: 'tab'; tab: AdminTab; groupTitle?: string };
+
+const ADMIN_GROUP_DESCRIPTIONS: Record<string, string> = {
+  DASHBOARD: 'Visão geral da plataforma, perfil do administrador, indicadores e actividade recente.',
+  MONITORIZAÇÃO: 'Acompanhamento de publicações, comentários, avaliações por estrelas, membros e auditoria.',
+  'ORERA AI': 'Assistente inteligente, análises operacionais, alertas e relatórios administrativos.',
+  COMUNIDADE: 'Gestão de grupos privados, conversas, denúncias e moderação humana.',
+  CONTEÚDOS: 'Publicação rápida, notícias, projectos, eventos, galeria, banner principal e documentos.',
+  'GESTÃO INSTITUCIONAL': 'Candidatos, membros e cartões, empresas apoiantes, entidades, actividades e pedidos SOS.',
+  CONFIGURAÇÕES: 'Utilizadores, permissões, notificações, e-mails automáticos, segurança e definições gerais.',
+};
+
 interface AdminOverview {
   kpis: {
     totalMembers: number;
@@ -159,6 +205,7 @@ interface SosRecord {
 interface MemberAdminRow {
   membershipId: number;
   userId: number;
+  userUid?: string;
   displayName: string;
   email: string;
   phone: string | null;
@@ -200,6 +247,7 @@ interface MonitoringPayload {
       authorName?: string;
       publishedAt: string;
       status: string;
+      sourceTable?: 'news' | 'publications';
       createdAt?: string;
     }>;
     projects: Array<{
@@ -355,10 +403,12 @@ async function compressImageFile(file: File, maxW = 1600, maxH = 900): Promise<s
 
 interface AdminUserRow {
   id: number;
+  uid?: string;
   displayName: string;
   email: string;
   role: string;
-  province: string | null;
+  province?: string | null;
+  profileCompleted?: boolean;
   createdAt: string;
 }
 
@@ -516,8 +566,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   onSessionRefresh,
 }) => {
   const isSuperAdmin = session.user.role === 'superadministrador';
-  const [tab, setTab] = useState<AdminTab>('overview');
-  const [openGroupTitle, setOpenGroupTitle] = useState<string>('DASHBOARD');
+  const [route, setRoute] = useState<AdminRoute>({ view: 'hub' });
+  const [navHistory, setNavHistory] = useState<AdminRoute[]>([]);
+  const tab: AdminTab = route.view === 'tab' ? route.tab : 'overview';
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
   const [adminProfileName, setAdminProfileName] = useState(session.user.displayName);
   const [adminProfilePhone, setAdminProfilePhone] = useState(session.user.phone ?? '');
@@ -565,8 +616,10 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     id: number;
     title: string;
     meta: string;
+    sourceTable?: 'news' | 'publications';
   } | null>(null);
   const [deletingPub, setDeletingPub] = useState(false);
+  const [adminLoading, setAdminLoading] = useState(false);
 
   const [usersList, setUsersList] = useState<AdminUserRow[]>([]);
   const [monitoring, setMonitoring] = useState<MonitoringPayload | null>(null);
@@ -713,106 +766,87 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   };
 
   const loadAllAdmin = async () => {
-    const endpoints: Array<{ key: string; url: string }> = [
-      { key: 'overview', url: './api/admin/overview' },
-      { key: 'support-requests', url: './api/admin/support-requests' },
-      {
-        key: 'members',
-        url: `./api/admin/members${memberSearch ? `?q=${encodeURIComponent(memberSearch)}` : ''}`,
-      },
-      { key: 'users', url: './api/admin/users' },
-      { key: 'communications', url: './api/admin/communications' },
-      { key: 'hero-slides', url: './api/admin/hero-slides' },
-      { key: 'monitoring', url: './api/admin/monitoring' },
-      { key: 'moderation', url: './api/admin/moderation' },
-      { key: 'emails', url: './api/admin/emails' },
-      { key: 'supporting-companies', url: './api/admin/supporting-companies' },
-      { key: 'responsible-entities', url: './api/admin/responsible-entities' },
-      { key: 'ai/insights', url: './api/admin/ai/insights' },
-    ];
+    setAdminLoading(true);
     try {
-      const responses = await Promise.all(
-        endpoints.map((ep) => authFetch(ep.url)),
-      );
-      const [
-        ovRes,
-        sosRes,
-        memRes,
-        usrRes,
-        commRes,
-        slidesRes,
-        monRes,
-        modRes,
-        mailRes,
-        coRes,
-        entRes,
-        aiRes,
-      ] = responses;
-
-      const failedIdx = responses.findIndex((r) => !r.ok);
-      if (failedIdx !== -1) {
-        const failedRes = responses[failedIdx];
-        const failedEp = endpoints[failedIdx];
-        const diag = await parseApiErrorResponse(
-          failedRes,
-          failedEp.url,
-          `Carregamento do painel (${failedEp.key})`,
-          `Falha ao carregar ${failedEp.key} (HTTP ${failedRes.status}).`,
+      const res = await loadAllAdminDataSupabase(memberSearch);
+      if (!res.ok || !res.data) {
+        setDetailedError(
+          res.error || 'Erro ao carregar dados do painel administrativo no Supabase.',
+          res.diagnostic ?? null,
         );
-        setDetailedError(diag.message, diag);
+        return;
       }
 
-      if (ovRes.ok && (ovRes.headers.get('content-type') || '').includes('application/json')) {
-        setOverview(await ovRes.json());
-      }
-      if (sosRes.ok && (sosRes.headers.get('content-type') || '').includes('application/json')) {
-        setSosList((await sosRes.json()).requests ?? []);
-      }
-      if (memRes.ok && (memRes.headers.get('content-type') || '').includes('application/json')) {
-        setMembersList((await memRes.json()).members ?? []);
-      }
-      if (usrRes.ok && (usrRes.headers.get('content-type') || '').includes('application/json')) {
-        setUsersList((await usrRes.json()).users ?? []);
-      }
-      if (commRes.ok && (commRes.headers.get('content-type') || '').includes('application/json')) {
-        setComms(await commRes.json());
-      }
-      if (slidesRes.ok && (slidesRes.headers.get('content-type') || '').includes('application/json')) {
-        setHeroSlides((await slidesRes.json()).slides ?? []);
-      }
-      if (monRes.ok && (monRes.headers.get('content-type') || '').includes('application/json')) {
-        setMonitoring(await monRes.json());
-      }
-      if (modRes.ok && (modRes.headers.get('content-type') || '').includes('application/json')) {
-        setModeration(await modRes.json());
-      }
-      if (mailRes.ok && (mailRes.headers.get('content-type') || '').includes('application/json')) {
-        setEmailLogs((await mailRes.json()).logs ?? []);
-      }
-      if (coRes.ok && (coRes.headers.get('content-type') || '').includes('application/json')) {
-        setCompaniesList((await coRes.json()).companies ?? []);
-      }
-      if (entRes.ok && (entRes.headers.get('content-type') || '').includes('application/json')) {
-        setEntitiesList((await entRes.json()).entities ?? []);
-      }
-      if (aiRes.ok && (aiRes.headers.get('content-type') || '').includes('application/json')) {
-        setAiInsights(await aiRes.json());
+      setOverview(res.data.overview);
+      setSosList(res.data.sosList);
+      setMembersList(res.data.membersList);
+      setUsersList(res.data.usersList);
+      setComms(res.data.comms);
+      setHeroSlides(res.data.heroSlides);
+      setMonitoring(res.data.monitoring);
+      setModeration(res.data.moderation);
+      setEmailLogs(res.data.emailLogs);
+      setCompaniesList(res.data.companiesList);
+      setEntitiesList(res.data.entitiesList);
+
+      // Compute local live insights snapshot directly from Supabase data (no private server keys needed)
+      const recentEmailFailures = res.data.emailLogs
+        .filter((e) => e.status === 'falhou' || Boolean(e.errorMessage))
+        .slice(0, 5)
+        .map((e) => ({
+          recipientEmail: e.recipientEmail,
+          errorMessage: e.errorMessage,
+          createdAt: e.createdAt,
+        }));
+      const openModerationCases = res.data.moderation.cases
+        .filter((c) => ['Necessita de análise', 'Denunciado', 'Em revisão'].includes(c.aiStatus))
+        .slice(0, 10)
+        .map((c) => ({
+          id: c.id,
+          aiStatus: c.aiStatus,
+          aiRiskScore: c.aiRiskScore,
+          aiAnalysis: c.aiAnalysis || '',
+          appealText: c.appealText ?? null,
+        }));
+      setAiInsights({
+        snapshot: {
+          kpis: { ...res.data.overview.kpis },
+          pendingCandidatesCount: res.data.overview.kpis.pendingMembers,
+          openSosCount: res.data.overview.kpis.openSosCount,
+          recentEmailFailures,
+          openModerationCases,
+        },
+        aiLogs: [],
+      });
+
+      if (res.warnings && res.warnings.length > 0) {
+        const first = res.warnings[0];
+        setDetailedError(
+          `Algumas tabelas do Supabase ainda não estão acessíveis (${res.warnings.length} aviso(s)). Execute as migrações SQL 001–006 no Supabase SQL Editor.`,
+          first,
+        );
+      } else {
+        setErrorMsg(null);
+        setErrorDiag(null);
       }
     } catch (err) {
       const diag = buildExceptionDiagnostic(
         err,
-        './api/admin/*',
+        'Supabase SDK (AdminWorkspace)',
         'Carregamento do painel administrativo',
-        'Erro ao carregar dados do painel administrativo.',
+        'Erro ao carregar dados do painel administrativo no Supabase.',
       );
       setDetailedError(diag.message, diag);
       console.error('Admin load error:', err);
+    } finally {
+      setAdminLoading(false);
     }
   };
 
   useEffect(() => {
     void loadAllAdmin();
-  }, [tab]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route.view, route.view === 'tab' ? route.tab : '']);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowTick(new Date()), 1000);
@@ -834,11 +868,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   ]);
 
   useEffect(() => {
-    const unsub = subscribeExpressRealtime(() => {
+    const unsub = subscribePublicationsAndBannersRealtime(() => {
       void loadAllAdmin();
       void onRefreshPublic();
     });
     return () => unsub();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleAdminAvatarSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -858,23 +893,20 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     setAdminProfileSaving(true);
     setErrorMsg(null);
     try {
-      const res = await authFetch('./api/me/profile', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          displayName: adminProfileName.trim(),
-          phone: adminProfilePhone.trim(),
-          province: adminProfileProvince.trim(),
-          bio: adminProfileBio.trim(),
-          avatarUrl: adminProfileAvatar || null,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setErrorMsg(json.error || 'Não foi possível guardar o perfil do administrador.');
+      const authUser = await getCurrentAuthUser();
+      if (!authUser) {
+        setErrorMsg('Sessão expirada. Entre novamente com a sua conta Google.');
         return;
       }
+      await saveSupabaseProfileDetails(authUser, {
+        displayName: adminProfileName.trim(),
+        phone: adminProfilePhone.trim(),
+        avatarUrl: adminProfileAvatar || undefined,
+      });
       await Promise.all([onSessionRefresh?.() ?? Promise.resolve(), loadAllAdmin(), onRefreshPublic()]);
-      showSuccess('Perfil do administrador actualizado com sucesso.');
+      showSuccess('Perfil do administrador actualizado com sucesso no Supabase.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Não foi possível guardar o perfil do administrador.');
     } finally {
       setAdminProfileSaving(false);
     }
@@ -907,27 +939,22 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     setAiLoading(true);
     setErrorMsg(null);
     try {
-      const res = await authFetch('./api/admin/ai/chat', {
-        method: 'POST',
-        body: JSON.stringify({ prompt: promptToSend, mode }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setErrorMsg(json.error || 'Erro ao consultar ORERA AI.');
-        return;
-      }
       setAiHistory((prev) => [
         {
           mode,
           prompt: promptToSend,
-          answer: json.answer || '',
-          justification: json.justification || '',
-          recommendedActions: Array.isArray(json.recommendedActions) ? json.recommendedActions : [],
+          answer:
+            'O assistente ORERA AI requer uma Supabase Edge Function com a chave GEMINI_API_KEY configurada no servidor (por segurança, chaves privadas nunca são expostas no cliente). Os indicadores operacionais abaixo já estão carregados em tempo real directamente do Supabase.',
+          justification:
+            'Proteção de credenciais: nenhuma chave de API privada está incluída no código frontend.',
+          recommendedActions: [
+            'Publicar a Edge Function orera-ai no Supabase com GEMINI_API_KEY.',
+            'Enquanto isso, consultar os KPIs e filas de moderação actualizados directamente do Supabase.',
+          ],
         },
         ...prev,
       ]);
       if (!customPrompt) setAiPrompt('');
-      await loadAllAdmin();
     } finally {
       setAiLoading(false);
     }
@@ -942,99 +969,96 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       | 'restringir_chat'
       | 'suspender_membro',
   ) => {
-    const res = await authFetch(`./api/admin/moderation/${caseId}/decide`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        actionTaken,
-        humanDecision: modDecisionNotes[caseId] || undefined,
-        restrictDays: modRestrictDays[caseId] || 3,
-      }),
-    });
-    const json = await res.json();
+    const res = await decideModerationCaseSupabase(
+      caseId,
+      actionTaken,
+      modDecisionNotes[caseId] || undefined,
+    );
     if (!res.ok) {
-      setErrorMsg(json.error || 'Não foi possível registar a decisão.');
+      setDetailedError(res.error || 'Não foi possível registar a decisão.', res.diagnostic);
       return;
     }
     await loadAllAdmin();
-    showSuccess('Decisão humana registada no histórico de moderação.');
+    showSuccess('Decisão humana registada no histórico de moderação no Supabase.');
   };
 
-  const handleResendEmail = async (logId: number) => {
-    const res = await authFetch(`./api/admin/emails/${logId}/resend`, { method: 'POST' });
-    const json = await res.json();
-    await loadAllAdmin();
-    if (res.ok && json.sent) {
-      showSuccess('E-mail de boas-vindas reenviado com sucesso.');
-    } else {
-      setErrorMsg(json.error || 'Falha ao reenviar e-mail de boas-vindas.');
-    }
+  const handleResendEmail = async (_logId: number) => {
+    setErrorMsg(
+      'O reenvio de e-mails (Resend) requer a Supabase Edge Function "send-welcome-email" configurada com RESEND_API_KEY no servidor.',
+    );
+    setErrorDiag(null);
   };
 
   const handleSaveSos = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingSos) return;
-    const res = await authFetch(`./api/admin/support-requests/${editingSos.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        status: sosStatus,
-        assignedTo: sosAssigned,
-        confidentialNotes: sosNotes,
-      }),
+    const res = await updateSosRequestSupabase(editingSos.id, {
+      status: sosStatus,
+      assignedTo: sosAssigned,
+      confidentialNotes: sosNotes,
     });
-    if (res.ok) {
-      setEditingSos(null);
-      await loadAllAdmin();
-      showSuccess('Registo SOS atualizado com segurança.');
+    if (!res.ok) {
+      setDetailedError(res.error || 'Erro ao actualizar registo SOS.', res.diagnostic);
+      return;
     }
+    setEditingSos(null);
+    await loadAllAdmin();
+    showSuccess('Registo SOS actualizado com segurança no Supabase.');
   };
 
   const handleMemberStatus = async (membershipId: number, status: string) => {
     setCandidateSaving(true);
     try {
-      const res = await authFetch(`./api/admin/members/${membershipId}/status`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status }),
-      });
+      const res = await updateMembershipStatusSupabase(membershipId, status);
       if (res.ok) {
         if (selectedCandidate?.membershipId === membershipId) setSelectedCandidate(null);
         await loadAllAdmin();
         showSuccess(
           status === 'aprovado'
-            ? 'Membro aceite e notificado.'
-            : `Estado do membro atualizado para "${status}".`,
+            ? 'Membro aprovado no Supabase.'
+            : `Estado do membro actualizado para "${status}".`,
         );
       } else {
-        const j = await res.json();
-        setErrorMsg(j.error || 'Erro na operação.');
+        setDetailedError(res.error || 'Erro na operação.', res.diagnostic);
       }
     } finally {
       setCandidateSaving(false);
     }
   };
 
-  const handleCardStatusToggle = async (membershipId: number, currentCardStatus: string | null) => {
-    const nextStatus = currentCardStatus === 'ativo' ? 'inativo' : 'ativo';
-    const res = await authFetch(`./api/admin/members/${membershipId}/card-status`, {
-      method: 'PATCH',
-      body: JSON.stringify({ cardStatus: nextStatus }),
-    });
+  const handleCardStatusToggle = async (
+    membershipId: number,
+    currentCardStatus: string | null,
+    userUid?: string,
+  ) => {
+    const memberRow = membersList.find((m) => m.membershipId === membershipId);
+    const resolvedUid = userUid || memberRow?.userUid;
+    if (!resolvedUid) {
+      setErrorMsg('Identificador UUID do utilizador não encontrado para actualizar o cartão.');
+      return;
+    }
+    const nextStatus: 'ativo' | 'inativo' = currentCardStatus === 'ativo' ? 'inativo' : 'ativo';
+    const res = await updateMemberCardStatusSupabase(resolvedUid, nextStatus);
     if (res.ok) {
       await loadAllAdmin();
       showSuccess(`Cartão definido como ${nextStatus === 'ativo' ? 'Activo' : 'Inactivo'}.`);
+    } else {
+      setDetailedError(res.error || 'Erro ao actualizar cartão.', res.diagnostic);
     }
   };
 
   const handleRoleChange = async (userId: number, role: string) => {
-    const res = await authFetch(`./api/admin/users/${userId}/role`, {
-      method: 'PATCH',
-      body: JSON.stringify({ role }),
-    });
-    const j = await res.json();
+    const targetUser = usersList.find((u) => u.id === userId);
+    if (!targetUser?.uid) {
+      setErrorMsg('Identificador UUID do utilizador não encontrado.');
+      return;
+    }
+    const res = await updateUserRoleSupabase(targetUser.uid, role);
     if (res.ok) {
       await loadAllAdmin();
-      showSuccess(`Função institucional atualizada para ${role}.`);
+      showSuccess(`Função institucional actualizada para ${role} no Supabase.`);
     } else {
-      setErrorMsg(j.error || 'Não foi possível alterar a função.');
+      setDetailedError(res.error || 'Não foi possível alterar a função.', res.diagnostic);
     }
   };
 
@@ -1042,7 +1066,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     payload: SelectedPhotoPayload | null,
     fallbackDataUrl: string,
     folder: 'publications' | 'banners' | 'news' | 'projects' | 'events' | 'gallery',
-  ): Promise<{ url: string; uploadDiag?: DiagnosticInfo }> => {
+  ): Promise<{
+    url: string;
+    storagePath?: string;
+    mimeType?: string;
+    uploadDiag?: DiagnosticInfo;
+  }> => {
     if (!fallbackDataUrl && !payload) return { url: '' };
     if (payload?.blob) {
       const uploaded = await uploadMediaToSupabaseStorage(
@@ -1051,10 +1080,14 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         session.user.uid || String(session.user.id),
       );
       if (uploaded.ok && uploaded.publicUrl) {
-        return { url: uploaded.publicUrl };
+        return {
+          url: uploaded.publicUrl,
+          storagePath: uploaded.storagePath,
+          mimeType: payload.mimeType || payload.blob.type || 'image/jpeg',
+        };
       }
       return {
-        url: fallbackDataUrl,
+        url: '',
         uploadDiag: uploaded.diagnostics,
       };
     }
@@ -1086,51 +1119,55 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       return;
     }
 
+    if (!session.user.uid) {
+      const msg = 'Sessão Supabase inválida. Inicie sessão novamente.';
+      setDetailedError(msg);
+      setPubFeedback({ kind: 'error', text: msg });
+      return;
+    }
+
     setPubSubmitting(true);
     try {
       const imageOutcome =
         pubMode === 'text'
-          ? { url: '' }
+          ? { url: '', storagePath: undefined, mimeType: undefined, uploadDiag: undefined }
           : await resolveImageForSubmit(pubFilePayload, pubImageData, 'publications');
 
-      const endpoint = './api/admin/publications';
-      const res = await fetchWithTimeout(
-        (signal) =>
-          authFetch(endpoint, {
-            method: 'POST',
-            signal,
-            body: JSON.stringify({
-              mode: pubMode,
-              title: pubTitle.trim(),
-              category: pubCategory.trim() || 'Comunidade',
-              text: pubText.trim(),
-              imageData: pubMode === 'text' ? null : imageOutcome.url,
-            }),
-          }),
-        25_000,
-      );
-      if (!res.ok) {
-        const diag = await parseApiErrorResponse(
-          res,
-          endpoint,
-          'Publicar no mural (POST /api/admin/publications)',
-          'Não foi possível publicar. Tentar novamente.',
-        );
-        setDetailedError(diag.message, diag);
+      if (pubMode !== 'text' && imageOutcome.uploadDiag && !imageOutcome.url) {
+        setDetailedError(imageOutcome.uploadDiag.message, imageOutcome.uploadDiag);
         setPubFeedback({
           kind: 'error',
-          text: diag.message,
-          diagnostic: diag,
-          warningText: imageOutcome.uploadDiag
-            ? `Upload anterior para Supabase Storage (bucket Midia) falhou: ${imageOutcome.uploadDiag.message}`
-            : undefined,
+          text: `Falha ao enviar fotografia para o bucket Midia no Supabase.`,
+          diagnostic: imageOutcome.uploadDiag,
         });
         return;
       }
-      const json = (await res.json().catch(() => ({}))) as {
-        message?: string;
-        storageWarning?: string;
-      };
+
+      const dbRes = await createSupabasePublication({
+        authorId: session.user.uid,
+        authorName: session.user.displayName || 'Superadministrador',
+        authorAvatar: session.user.avatarUrl,
+        authorRole: session.user.role,
+        mode: pubMode,
+        title: pubTitle.trim(),
+        category: pubCategory.trim() || 'Comunidade',
+        content: pubText.trim(),
+        imageUrl: pubMode === 'text' ? '' : imageOutcome.url,
+        storagePath: imageOutcome.storagePath,
+        mediaMimeType: imageOutcome.mimeType,
+      });
+
+      if (!dbRes.ok) {
+        const diag = dbRes.diagnostics;
+        setDetailedError(dbRes.error || 'Não foi possível guardar a publicação.', diag ?? null);
+        setPubFeedback({
+          kind: 'error',
+          text: dbRes.error || 'Não foi possível guardar a publicação no Supabase.',
+          diagnostic: diag,
+        });
+        return;
+      }
+
       setPubTitle('');
       setPubText('');
       setPubImageData('');
@@ -1138,17 +1175,13 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       await Promise.all([loadAllAdmin(), onRefreshPublic()]);
       setPubFeedback({
         kind: 'success',
-        text: json.message || 'Publicação concluída.',
-        warningText: imageOutcome.uploadDiag
-          ? `Imagem guardada via fallback (falha no bucket Midia do Supabase): ${imageOutcome.uploadDiag.message}`
-          : json.storageWarning,
-        diagnostic: imageOutcome.uploadDiag,
+        text: 'Publicação guardada com sucesso directamente no Supabase!',
       });
-      showSuccess('Publicação concluída.');
+      showSuccess('Publicação concluída no Supabase.');
     } catch (err) {
       const diag = buildExceptionDiagnostic(
         err,
-        './api/admin/publications',
+        'Supabase DB (publications)',
         'Publicar no mural',
         'Não foi possível publicar. Tentar novamente.',
       );
@@ -1190,46 +1223,42 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     try {
       const imageOutcome =
         slideMode === 'text'
-          ? { url: '' }
+          ? { url: '', storagePath: undefined, mimeType: undefined, uploadDiag: undefined }
           : await resolveImageForSubmit(slideFilePayload, slideFileData, 'banners');
 
-      const endpoint = './api/admin/hero-slides';
-      const res = await fetchWithTimeout(
-        (signal) =>
-          authFetch(endpoint, {
-            method: 'POST',
-            signal,
-            body: JSON.stringify({
-              image: imageOutcome.url,
-              alt: slideAlt.trim() || slideCaption.trim() || 'Banner ORERA',
-              caption: slideCaption.trim(),
-              isActive: true,
-            }),
-          }),
-        25_000,
-      );
-      if (!res.ok) {
-        const diag = await parseApiErrorResponse(
-          res,
-          endpoint,
-          'Publicar banner (POST /api/admin/hero-slides)',
-          'Não foi possível publicar o banner. Tentar novamente.',
-        );
-        setDetailedError(diag.message, diag);
+      if (slideMode !== 'text' && imageOutcome.uploadDiag && !imageOutcome.url) {
+        setDetailedError(imageOutcome.uploadDiag.message, imageOutcome.uploadDiag);
         setSlideFeedback({
           kind: 'error',
-          text: diag.message,
-          diagnostic: diag,
-          warningText: imageOutcome.uploadDiag
-            ? `Upload anterior para Supabase Storage (bucket Midia) falhou: ${imageOutcome.uploadDiag.message}`
-            : undefined,
+          text: 'Falha ao enviar imagem do banner para o bucket Midia no Supabase.',
+          diagnostic: imageOutcome.uploadDiag,
         });
         return;
       }
-      const json = (await res.json().catch(() => ({}))) as {
-        message?: string;
-        storageWarning?: string;
-      };
+
+      const dbRes = await createSupabaseBanner({
+        title: slideAlt.trim() || slideCaption.trim() || 'Banner ORERA',
+        caption: slideCaption.trim(),
+        mode: slideMode,
+        imageUrl: slideMode === 'text' ? '' : imageOutcome.url,
+        storagePath: imageOutcome.storagePath,
+        mediaMimeType: imageOutcome.mimeType,
+        isActive: true,
+        displayOrder: heroSlides.length,
+        authorId: session.user.uid || null,
+        authorName: session.user.displayName || 'ORERA',
+      });
+
+      if (!dbRes.ok) {
+        setDetailedError(dbRes.error || 'Erro ao publicar banner.', dbRes.diagnostics ?? null);
+        setSlideFeedback({
+          kind: 'error',
+          text: dbRes.error || 'Não foi possível guardar o banner no Supabase.',
+          diagnostic: dbRes.diagnostics,
+        });
+        return;
+      }
+
       setSlideAlt('');
       setSlideCaption('');
       setSlideFileData('');
@@ -1237,17 +1266,13 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       await Promise.all([loadAllAdmin(), onRefreshPublic()]);
       setSlideFeedback({
         kind: 'success',
-        text: json.message || 'Publicação concluída no banner principal.',
-        warningText: imageOutcome.uploadDiag
-          ? `Banner guardado via fallback (falha no bucket Midia do Supabase): ${imageOutcome.uploadDiag.message}`
-          : json.storageWarning,
-        diagnostic: imageOutcome.uploadDiag,
+        text: 'Banner publicado com sucesso directamente no Supabase!',
       });
       showSuccess('Banner principal actualizado.');
     } catch (err) {
       const diag = buildExceptionDiagnostic(
         err,
-        './api/admin/hero-slides',
+        'Supabase DB (banners)',
         'Publicar banner',
         'Não foi possível publicar o banner. Tentar novamente.',
       );
@@ -1274,53 +1299,51 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     setDetailedError('', null);
     setErrorMsg(null);
     setSlideFeedback(null);
-    const endpoint = `./api/admin/hero-slides/${editingSlideId}`;
     try {
       const imageOutcome = editSlideFilePayload
         ? await resolveImageForSubmit(editSlideFilePayload, editSlideImageData, 'banners')
-        : { url: editSlideImageData };
+        : { url: editSlideImageData, storagePath: undefined, mimeType: undefined, uploadDiag: undefined };
 
-      const res = await fetchWithTimeout(
-        (signal) =>
-          authFetch(endpoint, {
-            method: 'PATCH',
-            signal,
-            body: JSON.stringify({
-              alt: editSlideAlt.trim() || 'Banner ORERA',
-              caption: editSlideCaption.trim(),
-              image: imageOutcome.url,
-            }),
-          }),
-        25_000,
-      );
-      if (!res.ok) {
-        const diag = await parseApiErrorResponse(
-          res,
-          endpoint,
-          'Editar banner (PATCH /api/admin/hero-slides)',
-          'Não foi possível actualizar o banner.',
-        );
-        setDetailedError(diag.message, diag);
-        setSlideFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
+      if (editSlideFilePayload && imageOutcome.uploadDiag && !imageOutcome.url) {
+        setDetailedError(imageOutcome.uploadDiag.message, imageOutcome.uploadDiag);
+        setSlideFeedback({
+          kind: 'error',
+          text: 'Falha ao enviar nova fotografia para o bucket Midia.',
+          diagnostic: imageOutcome.uploadDiag,
+        });
         return;
       }
-      const json = (await res.json().catch(() => ({}))) as { storageWarning?: string };
+
+      const dbRes = await updateSupabaseBanner(editingSlideId, {
+        title: editSlideAlt.trim() || 'Banner ORERA',
+        caption: editSlideCaption.trim(),
+        imageUrl: imageOutcome.url,
+        storagePath: imageOutcome.storagePath,
+        mediaMimeType: imageOutcome.mimeType,
+      });
+
+      if (!dbRes.ok) {
+        setDetailedError(dbRes.error || 'Erro ao actualizar banner.', dbRes.diagnostics ?? null);
+        setSlideFeedback({
+          kind: 'error',
+          text: dbRes.error || 'Não foi possível actualizar o banner no Supabase.',
+          diagnostic: dbRes.diagnostics,
+        });
+        return;
+      }
+
       setEditingSlideId(null);
       setEditSlideFilePayload(null);
       await Promise.all([loadAllAdmin(), onRefreshPublic()]);
       setSlideFeedback({
         kind: 'success',
-        text: 'Banner actualizado com sucesso.',
-        warningText: imageOutcome.uploadDiag
-          ? `Imagem actualizada via fallback (falha no bucket Midia): ${imageOutcome.uploadDiag.message}`
-          : json.storageWarning,
-        diagnostic: imageOutcome.uploadDiag,
+        text: 'Banner actualizado com sucesso no Supabase.',
       });
       showSuccess('Banner actualizado.');
     } catch (err) {
       const diag = buildExceptionDiagnostic(
         err,
-        endpoint,
+        `Supabase DB (banners/${editingSlideId})`,
         'Editar banner',
         'Não foi possível actualizar o banner.',
       );
@@ -1336,26 +1359,15 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     setErrorDiag(null);
     setSlideFeedback(null);
     const nextActive = slide.isActive === false;
-    const endpoint = `./api/admin/hero-slides/${slide.id}`;
     try {
-      const res = await fetchWithTimeout(
-        (signal) =>
-          authFetch(endpoint, {
-            method: 'PATCH',
-            signal,
-            body: JSON.stringify({ isActive: nextActive }),
-          }),
-        15_000,
-      );
-      if (!res.ok) {
-        const diag = await parseApiErrorResponse(
-          res,
-          endpoint,
-          'Activar/Desactivar banner',
-          'Não foi possível alterar o estado do banner.',
-        );
-        setDetailedError(diag.message, diag);
-        setSlideFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
+      const dbRes = await updateSupabaseBanner(slide.id, { isActive: nextActive });
+      if (!dbRes.ok) {
+        setDetailedError(dbRes.error || 'Erro ao alterar estado do banner.', dbRes.diagnostics ?? null);
+        setSlideFeedback({
+          kind: 'error',
+          text: dbRes.error || 'Não foi possível alterar o estado do banner.',
+          diagnostic: dbRes.diagnostics,
+        });
         return;
       }
       await Promise.all([loadAllAdmin(), onRefreshPublic()]);
@@ -1363,7 +1375,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     } catch (err) {
       const diag = buildExceptionDiagnostic(
         err,
-        endpoint,
+        `Supabase DB (banners/${slide.id})`,
         'Activar/Desactivar banner',
         'Não foi possível alterar o estado do banner.',
       );
@@ -1377,32 +1389,26 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     setDeletingPub(true);
     setErrorMsg(null);
     setErrorDiag(null);
-    const endpoint =
-      deleteTarget.entityType === 'hero_slide'
-        ? `./api/admin/hero-slides/${deleteTarget.id}`
-        : `./api/admin/publications/${deleteTarget.entityType}/${deleteTarget.id}`;
     try {
-      const res = await fetchWithTimeout(
-        (signal) => authFetch(endpoint, { method: 'DELETE', signal }),
-        20_000,
+      const res = await deleteUniversalEntitySupabase(
+        deleteTarget.entityType,
+        deleteTarget.id,
+        deleteTarget.sourceTable,
       );
       if (!res.ok) {
-        const diag = await parseApiErrorResponse(
-          res,
-          endpoint,
-          `Eliminar ${deleteTarget.entityType}`,
-          'Não foi possível eliminar a publicação.',
+        setDetailedError(
+          res.error || 'Não foi possível eliminar a publicação no Supabase.',
+          res.diagnostic ?? null,
         );
-        setDetailedError(diag.message, diag);
         return;
       }
       setDeleteTarget(null);
       await Promise.all([loadAllAdmin(), onRefreshPublic()]);
-      showSuccess('Publicação eliminada.');
+      showSuccess('Publicação eliminada com sucesso no Supabase.');
     } catch (err) {
       const diag = buildExceptionDiagnostic(
         err,
-        endpoint,
+        `Supabase DELETE ${deleteTarget.entityType}`,
         `Eliminar ${deleteTarget.entityType}`,
         'Não foi possível eliminar a publicação.',
       );
@@ -1418,37 +1424,40 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     setErrorDiag(null);
     setProjFeedback(null);
     setContentBusy(true);
-    const endpoint = './api/admin/projects';
     try {
       const imageOutcome = projImageData
         ? await resolveImageForSubmit(projFilePayload, projImageData, 'projects')
-        : { url: '' };
-      const res = await fetchWithTimeout(
-        (signal) =>
-          authFetch(endpoint, {
-            method: 'POST',
-            signal,
-            body: JSON.stringify({
-              title: projTitle,
-              category: projCat,
-              location: projLocation,
-              description: projDesc,
-              objectives: projObj,
-              status: projStatus,
-              imageUrl: imageOutcome.url || undefined,
-            }),
-          }),
-        25_000,
-      );
+        : { url: '', uploadDiag: undefined };
+
+      if (projImageData && imageOutcome.uploadDiag && !imageOutcome.url) {
+        setDetailedError(imageOutcome.uploadDiag.message, imageOutcome.uploadDiag);
+        setProjFeedback({
+          kind: 'error',
+          text: 'Falha ao enviar imagem do projecto para o bucket Midia.',
+          diagnostic: imageOutcome.uploadDiag,
+        });
+        return;
+      }
+
+      const res = await createProjectSupabase({
+        title: projTitle,
+        category: projCat,
+        location: projLocation,
+        description: projDesc,
+        objectives: projObj,
+        status: projStatus,
+        imageUrl: imageOutcome.url || undefined,
+        responsibleName: session.user.displayName || 'ORERA',
+        actorEmail: session.user.email,
+        actorRole: session.user.role,
+      });
       if (!res.ok) {
-        const diag = await parseApiErrorResponse(
-          res,
-          endpoint,
-          'Criar projecto (POST /api/admin/projects)',
-          'Não foi possível criar o projecto. Tentar novamente.',
-        );
-        setDetailedError(diag.message, diag);
-        setProjFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
+        setDetailedError(res.error || 'Não foi possível criar o projecto.', res.diagnostic ?? null);
+        setProjFeedback({
+          kind: 'error',
+          text: res.error || 'Não foi possível criar o projecto no Supabase.',
+          diagnostic: res.diagnostic,
+        });
         return;
       }
       setProjTitle('');
@@ -1460,17 +1469,13 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
       setProjFeedback({
         kind: 'success',
-        text: 'Projecto publicado com sucesso.',
-        warningText: imageOutcome.uploadDiag
-          ? `Imagem guardada via fallback (falha no bucket Midia): ${imageOutcome.uploadDiag.message}`
-          : undefined,
-        diagnostic: imageOutcome.uploadDiag,
+        text: 'Projecto publicado com sucesso no Supabase.',
       });
       showSuccess('Publicação concluída.');
     } catch (err) {
       const diag = buildExceptionDiagnostic(
         err,
-        endpoint,
+        'Supabase DB (projects)',
         'Criar projecto',
         'Não foi possível criar o projecto. Tentar novamente.',
       );
@@ -1487,35 +1492,38 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     setErrorDiag(null);
     setNewsFeedback(null);
     setContentBusy(true);
-    const endpoint = './api/admin/news';
     try {
       const imageOutcome = newsCoverData
         ? await resolveImageForSubmit(newsFilePayload, newsCoverData, 'news')
-        : { url: '' };
-      const res = await fetchWithTimeout(
-        (signal) =>
-          authFetch(endpoint, {
-            method: 'POST',
-            signal,
-            body: JSON.stringify({
-              title: newsTitle,
-              category: newsCat,
-              excerpt: newsExcerpt,
-              content: newsContent,
-              coverImage: imageOutcome.url || null,
-            }),
-          }),
-        25_000,
-      );
+        : { url: '', uploadDiag: undefined };
+
+      if (newsCoverData && imageOutcome.uploadDiag && !imageOutcome.url) {
+        setDetailedError(imageOutcome.uploadDiag.message, imageOutcome.uploadDiag);
+        setNewsFeedback({
+          kind: 'error',
+          text: 'Falha ao enviar imagem da notícia para o bucket Midia.',
+          diagnostic: imageOutcome.uploadDiag,
+        });
+        return;
+      }
+
+      const res = await createNewsSupabase({
+        title: newsTitle,
+        category: newsCat,
+        excerpt: newsExcerpt,
+        content: newsContent,
+        coverImage: imageOutcome.url || null,
+        authorName: session.user.displayName || 'ORERA',
+        actorEmail: session.user.email,
+        actorRole: session.user.role,
+      });
       if (!res.ok) {
-        const diag = await parseApiErrorResponse(
-          res,
-          endpoint,
-          'Publicar notícia (POST /api/admin/news)',
-          'Não foi possível publicar a notícia. Tentar novamente.',
-        );
-        setDetailedError(diag.message, diag);
-        setNewsFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
+        setDetailedError(res.error || 'Não foi possível publicar a notícia.', res.diagnostic ?? null);
+        setNewsFeedback({
+          kind: 'error',
+          text: res.error || 'Não foi possível publicar a notícia no Supabase.',
+          diagnostic: res.diagnostic,
+        });
         return;
       }
       setNewsTitle('');
@@ -1526,17 +1534,13 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
       setNewsFeedback({
         kind: 'success',
-        text: 'Notícia publicada com sucesso.',
-        warningText: imageOutcome.uploadDiag
-          ? `Imagem guardada via fallback (falha no bucket Midia): ${imageOutcome.uploadDiag.message}`
-          : undefined,
-        diagnostic: imageOutcome.uploadDiag,
+        text: 'Notícia publicada com sucesso no Supabase.',
       });
       showSuccess('Publicação concluída.');
     } catch (err) {
       const diag = buildExceptionDiagnostic(
         err,
-        endpoint,
+        'Supabase DB (news)',
         'Publicar notícia',
         'Não foi possível publicar a notícia. Tentar novamente.',
       );
@@ -1553,37 +1557,39 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     setErrorDiag(null);
     setEvFeedback(null);
     setContentBusy(true);
-    const endpoint = './api/admin/events';
     try {
       const imageOutcome = evImageData
         ? await resolveImageForSubmit(evFilePayload, evImageData, 'events')
-        : { url: '' };
-      const res = await fetchWithTimeout(
-        (signal) =>
-          authFetch(endpoint, {
-            method: 'POST',
-            signal,
-            body: JSON.stringify({
-              title: evTitle,
-              eventDate: evDate,
-              eventTime: evTime,
-              location: evLoc,
-              maxParticipants: evMax ? Number(evMax) : null,
-              description: evDesc,
-              imageUrl: imageOutcome.url || null,
-            }),
-          }),
-        25_000,
-      );
+        : { url: '', uploadDiag: undefined };
+
+      if (evImageData && imageOutcome.uploadDiag && !imageOutcome.url) {
+        setDetailedError(imageOutcome.uploadDiag.message, imageOutcome.uploadDiag);
+        setEvFeedback({
+          kind: 'error',
+          text: 'Falha ao enviar imagem do evento para o bucket Midia.',
+          diagnostic: imageOutcome.uploadDiag,
+        });
+        return;
+      }
+
+      const res = await createEventSupabase({
+        title: evTitle,
+        eventDate: evDate,
+        eventTime: evTime,
+        location: evLoc,
+        maxParticipants: evMax ? Number(evMax) : null,
+        description: evDesc,
+        imageUrl: imageOutcome.url || null,
+        actorEmail: session.user.email,
+        actorRole: session.user.role,
+      });
       if (!res.ok) {
-        const diag = await parseApiErrorResponse(
-          res,
-          endpoint,
-          'Publicar evento (POST /api/admin/events)',
-          'Não foi possível publicar o evento. Tentar novamente.',
-        );
-        setDetailedError(diag.message, diag);
-        setEvFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
+        setDetailedError(res.error || 'Não foi possível publicar o evento.', res.diagnostic ?? null);
+        setEvFeedback({
+          kind: 'error',
+          text: res.error || 'Não foi possível publicar o evento no Supabase.',
+          diagnostic: res.diagnostic,
+        });
         return;
       }
       setEvTitle('');
@@ -1596,17 +1602,13 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
       setEvFeedback({
         kind: 'success',
-        text: 'Evento publicado com sucesso.',
-        warningText: imageOutcome.uploadDiag
-          ? `Imagem guardada via fallback (falha no bucket Midia): ${imageOutcome.uploadDiag.message}`
-          : undefined,
-        diagnostic: imageOutcome.uploadDiag,
+        text: 'Evento publicado com sucesso no Supabase.',
       });
       showSuccess('Evento publicado.');
     } catch (err) {
       const diag = buildExceptionDiagnostic(
         err,
-        endpoint,
+        'Supabase DB (events)',
         'Publicar evento',
         'Não foi possível publicar o evento. Tentar novamente.',
       );
@@ -1618,45 +1620,46 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   };
 
   const handleUpdateEventStatus = async (eventId: number, status: string) => {
-    const endpoint = `./api/admin/events/${eventId}`;
     try {
-      const res = await authFetch(endpoint, {
-        method: 'PATCH',
-        body: JSON.stringify({ status }),
-      });
+      const res = await updateEventStatusSupabase(eventId, status);
       if (!res.ok) {
-        const diag = await parseApiErrorResponse(
-          res,
-          endpoint,
-          'Actualizar estado do evento',
-          'Não foi possível actualizar o estado do evento.',
-        );
-        setDetailedError(diag.message, diag);
-        setEvFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
+        setDetailedError(res.error || 'Erro ao actualizar estado do evento.', res.diagnostic ?? null);
+        setEvFeedback({
+          kind: 'error',
+          text: res.error || 'Não foi possível actualizar o estado do evento.',
+          diagnostic: res.diagnostic,
+        });
         return;
       }
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
       showSuccess(`Evento actualizado (${status}).`);
     } catch (err) {
-      const diag = buildExceptionDiagnostic(err, endpoint, 'Actualizar evento', 'Erro ao actualizar evento.');
+      const diag = buildExceptionDiagnostic(
+        err,
+        `Supabase DB (events/${eventId})`,
+        'Actualizar evento',
+        'Erro ao actualizar evento.',
+      );
       setDetailedError(diag.message, diag);
       setEvFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
     }
   };
 
   const handleViewRegistrations = async (eventId: number) => {
-    const endpoint = `./api/admin/events/${eventId}/registrations`;
     try {
-      const res = await authFetch(endpoint);
-      if (!res.ok) {
-        const diag = await parseApiErrorResponse(res, endpoint, 'Carregar inscrições', 'Erro ao listar inscrições.');
-        setDetailedError(diag.message, diag);
+      const res = await loadEventRegistrationsSupabase(eventId);
+      if (!res.ok || !res.data) {
+        setDetailedError(res.error || 'Erro ao listar inscrições.', res.diagnostic ?? null);
         return;
       }
-      const json = await res.json();
-      setEventRegs({ eventId, rows: json.registrations ?? [] });
+      setEventRegs({ eventId, rows: res.data });
     } catch (err) {
-      const diag = buildExceptionDiagnostic(err, endpoint, 'Carregar inscrições', 'Erro ao listar inscrições.');
+      const diag = buildExceptionDiagnostic(
+        err,
+        `Supabase DB (event_registrations/${eventId})`,
+        'Carregar inscrições',
+        'Erro ao listar inscrições.',
+      );
       setDetailedError(diag.message, diag);
     }
   };
@@ -1673,33 +1676,34 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       return;
     }
     setContentBusy(true);
-    const endpoint = './api/admin/gallery';
     try {
       const imageOutcome = await resolveImageForSubmit(galFilePayload, galUrl, 'gallery');
-      const res = await fetchWithTimeout(
-        (signal) =>
-          authFetch(endpoint, {
-            method: 'POST',
-            signal,
-            body: JSON.stringify({
-              title: galTitle,
-              album: galAlbum,
-              category: galCat,
-              mediaUrl: imageOutcome.url,
-              caption: galCaption,
-            }),
-          }),
-        25_000,
-      );
+      if (imageOutcome.uploadDiag && !imageOutcome.url) {
+        setDetailedError(imageOutcome.uploadDiag.message, imageOutcome.uploadDiag);
+        setGalFeedback({
+          kind: 'error',
+          text: 'Falha ao enviar fotografia para o bucket Midia no Supabase.',
+          diagnostic: imageOutcome.uploadDiag,
+        });
+        return;
+      }
+
+      const res = await createGalleryItemSupabase({
+        title: galTitle,
+        album: galAlbum,
+        category: galCat,
+        mediaUrl: imageOutcome.url,
+        caption: galCaption,
+        actorEmail: session.user.email,
+        actorRole: session.user.role,
+      });
       if (!res.ok) {
-        const diag = await parseApiErrorResponse(
-          res,
-          endpoint,
-          'Publicar na galeria (POST /api/admin/gallery)',
-          'Não foi possível publicar na galeria. Tentar novamente.',
-        );
-        setDetailedError(diag.message, diag);
-        setGalFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
+        setDetailedError(res.error || 'Erro ao publicar na galeria.', res.diagnostic ?? null);
+        setGalFeedback({
+          kind: 'error',
+          text: res.error || 'Não foi possível publicar na galeria no Supabase.',
+          diagnostic: res.diagnostic,
+        });
         return;
       }
       setGalTitle('');
@@ -1709,17 +1713,13 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
       setGalFeedback({
         kind: 'success',
-        text: 'Fotografia publicada na galeria.',
-        warningText: imageOutcome.uploadDiag
-          ? `Imagem guardada via fallback (falha no bucket Midia): ${imageOutcome.uploadDiag.message}`
-          : undefined,
-        diagnostic: imageOutcome.uploadDiag,
+        text: 'Fotografia publicada na galeria no Supabase.',
       });
       showSuccess('Fotografia publicada na galeria.');
     } catch (err) {
       const diag = buildExceptionDiagnostic(
         err,
-        endpoint,
+        'Supabase DB (gallery)',
         'Publicar na galeria',
         'Não foi possível publicar na galeria. Tentar novamente.',
       );
@@ -1732,15 +1732,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
   const handleCreateActivity = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('./api/admin/activities', {
-      method: 'POST',
-      body: JSON.stringify({
-        title: actTitle,
-        activityDate: actDate,
-        location: actLoc,
-        participantsCount: Number(actPart) || 0,
-        description: actDesc,
-      }),
+    const res = await createActivitySupabase({
+      title: actTitle,
+      activityDate: actDate,
+      location: actLoc,
+      participantsCount: Number(actPart) || 0,
+      description: actDesc,
     });
     if (res.ok) {
       setActTitle('');
@@ -1748,67 +1745,68 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       setActLoc('');
       setActDesc('');
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
-      showSuccess('Actividade registada.');
+      showSuccess('Actividade registada no Supabase.');
+    } else {
+      setDetailedError(res.error || 'Erro ao registar actividade.', res.diagnostic ?? null);
     }
   };
 
   const handleDeleteActivity = async (id: number) => {
-    const res = await authFetch(`./api/admin/activities/${id}`, { method: 'DELETE' });
+    const res = await deleteUniversalEntitySupabase('activity', id);
     if (res.ok) {
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
       showSuccess('Actividade removida.');
+    } else {
+      setDetailedError(res.error || 'Erro ao remover actividade.', res.diagnostic ?? null);
     }
   };
 
   const handleCreateAnnouncement = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('./api/admin/announcements', {
-      method: 'POST',
-      body: JSON.stringify({ title: annTitle, content: annContent, audience: annAudience }),
+    const res = await createAnnouncementSupabase({
+      title: annTitle,
+      content: annContent,
+      audience: annAudience,
     });
     if (res.ok) {
       setAnnTitle('');
       setAnnContent('');
       await onRefreshPublic();
-      showSuccess('Comunicado publicado.');
+      showSuccess('Comunicado publicado no Supabase.');
+    } else {
+      setDetailedError(res.error || 'Erro ao publicar comunicado.', res.diagnostic ?? null);
     }
   };
 
   const handleCreateDocument = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('./api/admin/documents', {
-      method: 'POST',
-      body: JSON.stringify({
-        title: docTitle,
-        category: docCat,
-        visibility: docVis,
-        description: docDesc,
-      }),
+    const res = await createDocumentSupabase({
+      title: docTitle,
+      category: docCat,
+      visibility: docVis,
+      description: docDesc,
     });
     if (res.ok) {
       setDocTitle('');
       setDocDesc('');
       await onRefreshPublic();
-      showSuccess('Documento adicionado à biblioteca.');
+      showSuccess('Documento adicionado à biblioteca no Supabase.');
+    } else {
+      setDetailedError(res.error || 'Erro ao adicionar documento.', res.diagnostic ?? null);
     }
   };
 
   const handleCreateCompany = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('./api/admin/supporting-companies', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: coName,
-        supportType: coType,
-        website: coWebsite || null,
-        logoUrl: coLogoUrl || null,
-        description: coDesc,
-        isActive: true,
-      }),
+    const res = await createSupportingCompanySupabase({
+      name: coName,
+      supportType: coType,
+      website: coWebsite || null,
+      logoUrl: coLogoUrl || null,
+      description: coDesc,
     });
-    const j = await res.json();
     if (!res.ok) {
-      setErrorMsg(j.error || 'Erro ao registar empresa apoiante.');
+      setDetailedError(res.error || 'Erro ao registar empresa apoiante.', res.diagnostic ?? null);
       return;
     }
     setCoName('');
@@ -1816,45 +1814,41 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     setCoLogoUrl('');
     setCoDesc('');
     await Promise.all([onRefreshPublic(), loadAllAdmin()]);
-    showSuccess('Empresa apoiante registada.');
+    showSuccess('Empresa apoiante registada no Supabase.');
   };
 
   const handleToggleCompanyActive = async (company: SupportingCompany) => {
-    const res = await authFetch(`./api/admin/supporting-companies/${company.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ isActive: !company.isActive }),
-    });
+    const res = await toggleSupportingCompanySupabase(company.id, !company.isActive);
     if (res.ok) {
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
       showSuccess('Estado da empresa apoiante actualizado.');
+    } else {
+      setDetailedError(res.error || 'Erro ao actualizar empresa.', res.diagnostic ?? null);
     }
   };
 
   const handleDeleteCompany = async (id: number) => {
-    const res = await authFetch(`./api/admin/supporting-companies/${id}`, { method: 'DELETE' });
+    const res = await deleteSupportingCompanySupabase(id);
     if (res.ok) {
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
       showSuccess('Empresa apoiante removida.');
+    } else {
+      setDetailedError(res.error || 'Erro ao remover empresa.', res.diagnostic ?? null);
     }
   };
 
   const handleCreateEntity = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('./api/admin/responsible-entities', {
-      method: 'POST',
-      body: JSON.stringify({
-        fullName: entName,
-        roleTitle: entRole,
-        responsibilityArea: entArea,
-        displayOrder: Number(entOrder) || 0,
-        photoUrl: entPhotoUrl || null,
-        biography: entBio,
-        isActive: true,
-      }),
+    const res = await createResponsibleEntitySupabase({
+      fullName: entName,
+      roleTitle: entRole,
+      responsibilityArea: entArea,
+      displayOrder: Number(entOrder) || 0,
+      photoUrl: entPhotoUrl || null,
+      biography: entBio,
     });
-    const j = await res.json();
     if (!res.ok) {
-      setErrorMsg(j.error || 'Erro ao registar entidade responsável.');
+      setDetailedError(res.error || 'Erro ao registar entidade responsável.', res.diagnostic ?? null);
       return;
     }
     setEntName('');
@@ -1863,46 +1857,49 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     setEntPhotoUrl('');
     setEntBio('');
     await Promise.all([onRefreshPublic(), loadAllAdmin()]);
-    showSuccess('Entidade responsável adicionada.');
+    showSuccess('Entidade responsável adicionada no Supabase.');
   };
 
   const handleToggleEntityActive = async (entity: ResponsibleEntity) => {
-    const res = await authFetch(`./api/admin/responsible-entities/${entity.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ isActive: !entity.isActive }),
-    });
+    const res = await toggleResponsibleEntitySupabase(entity.id, !entity.isActive);
     if (res.ok) {
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
       showSuccess('Estado da entidade responsável actualizado.');
+    } else {
+      setDetailedError(res.error || 'Erro ao actualizar entidade.', res.diagnostic ?? null);
     }
   };
 
   const handleDeleteEntity = async (id: number) => {
-    const res = await authFetch(`./api/admin/responsible-entities/${id}`, { method: 'DELETE' });
+    const res = await deleteResponsibleEntitySupabase(id);
     if (res.ok) {
       await Promise.all([onRefreshPublic(), loadAllAdmin()]);
       showSuccess('Entidade responsável removida.');
+    } else {
+      setDetailedError(res.error || 'Erro ao remover entidade.', res.diagnostic ?? null);
     }
   };
 
   const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('./api/community/groups', {
-      method: 'POST',
-      body: JSON.stringify({ name: newGroupName, description: newGroupDesc }),
-    });
+    const res = await createChatGroupSupabase(newGroupName, newGroupDesc);
     if (res.ok) {
       setNewGroupName('');
       setNewGroupDesc('');
       await loadAllAdmin();
-      showSuccess('Grupo privado criado na Comunidade ORERA.');
+      showSuccess('Grupo privado criado na Comunidade ORERA no Supabase.');
+    } else {
+      setDetailedError(res.error || 'Erro ao criar grupo.', res.diagnostic ?? null);
     }
   };
 
   const handleDownloadCsv = async (type: string) => {
-    const res = await authFetch(`./api/admin/reports/export?type=${encodeURIComponent(type)}`);
-    if (!res.ok) return;
-    const blob = await res.blob();
+    const res = await exportAdminCsvSupabase(type);
+    if (!res.ok || !res.data) {
+      setDetailedError(res.error || 'Erro ao exportar relatório CSV.', res.diagnostic ?? null);
+      return;
+    }
+    const blob = new Blob([res.data], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1914,31 +1911,23 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!settingsForm) return;
-    const res = await authFetch('./api/admin/settings', {
-      method: 'PUT',
-      body: JSON.stringify({ ...settingsForm, supportConfigJson: supportForm }),
-    });
-    const j = await res.json();
+    const res = await saveOrganizationSettingsSupabase(settingsForm, supportForm);
     if (res.ok) {
       await onRefreshPublic();
-      showSuccess(j.message || 'Configurações guardadas.');
+      showSuccess('Configurações guardadas no Supabase.');
     } else {
-      setErrorMsg(j.error || 'Erro ao guardar configurações.');
+      setDetailedError(res.error || 'Erro ao guardar configurações.', res.diagnostic ?? null);
     }
   };
 
   const handleSaveSupportConfig = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('./api/admin/settings', {
-      method: 'PUT',
-      body: JSON.stringify({ ...(settingsForm ?? {}), supportConfigJson: supportForm }),
-    });
-    const j = await res.json();
+    const res = await saveOrganizationSettingsSupabase(settingsForm ?? {}, supportForm);
     if (res.ok) {
       await onRefreshPublic();
-      showSuccess('Secção "Apoiar a ORERA" actualizada com sucesso.');
+      showSuccess('Secção "Apoiar a ORERA" actualizada com sucesso no Supabase.');
     } else {
-      setErrorMsg(j.error || 'Erro ao guardar informações de apoio.');
+      setDetailedError(res.error || 'Erro ao guardar informações de apoio.', res.diagnostic ?? null);
     }
   };
 
@@ -2070,11 +2059,68 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     second: '2-digit',
   });
 
-  const selectTabWithGroup = (nextTab: AdminTab) => {
-    setTab(nextTab);
-    const parent = sidebarGroups.find((g) => g.items.some((item) => item.id === nextTab));
-    if (parent) setOpenGroupTitle(parent.groupTitle);
+  const scrollTopSmooth = () => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
+
+  const navigateToHub = () => {
+    setNavHistory([]);
+    setRoute({ view: 'hub' });
+    scrollTopSmooth();
+  };
+
+  const navigateToGroup = (groupTitle: string) => {
+    setNavHistory((prev) => [...prev, route]);
+    setRoute({ view: 'group', groupTitle });
+    scrollTopSmooth();
+  };
+
+  const selectTabWithGroup = (nextTab: AdminTab) => {
+    const parent = sidebarGroups.find((g) => g.items.some((item) => item.id === nextTab));
+    if (route.view === 'tab' && route.tab === nextTab) return;
+    setNavHistory((prev) => [...prev, route]);
+    setRoute({ view: 'tab', tab: nextTab, groupTitle: parent?.groupTitle });
+    scrollTopSmooth();
+  };
+
+  const navigateBack = () => {
+    if (navHistory.length > 0) {
+      const previous = navHistory[navHistory.length - 1];
+      setNavHistory((prev) => prev.slice(0, -1));
+      setRoute(previous);
+      scrollTopSmooth();
+      return;
+    }
+    if (route.view === 'tab' && route.groupTitle) {
+      setRoute({ view: 'group', groupTitle: route.groupTitle });
+      scrollTopSmooth();
+      return;
+    }
+    setRoute({ view: 'hub' });
+    scrollTopSmooth();
+  };
+
+  const activeGroupObj =
+    route.view === 'group'
+      ? sidebarGroups.find((g) => g.groupTitle === route.groupTitle) ?? null
+      : route.view === 'tab' && route.groupTitle
+        ? sidebarGroups.find((g) => g.groupTitle === route.groupTitle) ?? null
+        : null;
+
+  const activeTabItem =
+    route.view === 'tab'
+      ? sidebarGroups.flatMap((g) => g.items).find((it) => it.id === route.tab) ?? null
+      : null;
+
+  const previousLabel = (() => {
+    const prev = navHistory[navHistory.length - 1];
+    if (!prev || prev.view === 'hub') return 'Menu Admin';
+    if (prev.view === 'group') return prev.groupTitle;
+    const item = sidebarGroups.flatMap((g) => g.items).find((it) => it.id === prev.tab);
+    return item?.label || 'Anterior';
+  })();
 
   return (
     <div className="pt-[64px] lg:pt-[84px] pb-24 lg:pb-0 min-h-screen bg-[#F5F4F8]">
@@ -2165,6 +2211,12 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
             <span>{notice}</span>
           </div>
         )}
+        {adminLoading && (
+          <div className="mb-4 flex items-center gap-2 rounded-xl border border-purple-100 bg-purple-50/70 px-4 py-2.5 text-xs font-medium text-[#4C1D95]">
+            <RefreshCw className="h-3.5 w-3.5 animate-spin shrink-0" />
+            <span>A sincronizar dados directamente com o Supabase...</span>
+          </div>
+        )}
         {errorMsg && (
           <div className="mb-4">
             <DiagnosticFeedbackBox
@@ -2173,86 +2225,240 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          {/* Collapsible Categorized 7-Section Sidebar */}
-          <aside className="lg:col-span-3 no-print">
-            <div className="rounded-2xl border border-purple-100 bg-white p-2.5 space-y-1.5 shadow-xs">
-              {sidebarGroups.map((grp) => {
-                const isGroupOpen = openGroupTitle === grp.groupTitle;
-                const groupBadges = grp.items.reduce((acc, it) => acc + (it.badge ?? 0), 0);
-                const hasActiveTab = grp.items.some((it) => it.id === tab);
+        {/* ================================================================ */}
+        {/* VIEW 1: ADMIN HUB (DEDICATED MAIN MENU PAGE — NO INLINE EXPAND)  */}
+        {/* ================================================================ */}
+        {route.view === 'hub' && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-end justify-between gap-3 border-b border-purple-100 pb-4">
+              <div>
+                <p className="text-xs font-semibold text-[#5B21B6]">
+                  Painel Administrativo
+                </p>
+                <h1 className="mt-1 font-serif text-2xl sm:text-3xl font-bold text-[#2E1065]">
+                  Centro de Gestão ORERA
+                </h1>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadAllAdmin()}
+                disabled={adminLoading}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-purple-200 bg-white px-4 py-2 text-xs font-semibold text-[#4C1D95] hover:bg-purple-50 disabled:opacity-60 whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${adminLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span>Actualizar dados</span>
+              </button>
+            </div>
 
-                return (
-                  <div
-                    key={grp.groupTitle}
-                    className={`rounded-xl border transition-colors ${
-                      isGroupOpen || hasActiveTab
-                        ? 'border-purple-200 bg-[#FAF7FF]/60'
-                        : 'border-transparent hover:bg-stone-50'
+            {overview && (
+              <div className="grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-4">
+                {[
+                  { label: 'Pedidos SOS Abertos', val: overview.kpis.openSosCount, urgent: true, target: 'sos' as AdminTab },
+                  { label: 'Membros Aprovados', val: overview.kpis.totalMembers, target: 'members' as AdminTab },
+                  { label: 'Candidatos Pendentes', val: overview.kpis.pendingMembers, target: 'candidates' as AdminTab },
+                  { label: 'Utilizadores Google', val: monitoring?.users.length ?? usersList.length, target: 'users' as AdminTab },
+                  { label: 'Projectos Activos', val: overview.kpis.activeProjects, target: 'projects' as AdminTab },
+                  { label: 'Notícias Publicadas', val: overview.kpis.totalNews, target: 'news' as AdminTab },
+                  { label: 'Estrelas Registadas', val: monitoring?.stars.length ?? 0, target: 'mon_stars' as AdminTab },
+                  { label: 'Casos Moderação AI', val: pendingModerationCount, urgent: pendingModerationCount > 0, target: 'comm_moderation' as AdminTab },
+                ].map((kpi) => (
+                  <button
+                    key={kpi.label}
+                    type="button"
+                    onClick={() => selectTabWithGroup(kpi.target)}
+                    className={`rounded-xl border p-4 text-left transition-colors hover:border-[#5B21B6] ${
+                      kpi.urgent && Number(kpi.val) > 0
+                        ? 'border-red-300 bg-red-50/40'
+                        : 'border-stone-200 bg-white'
                     }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setOpenGroupTitle((prev) => (prev === grp.groupTitle ? '' : grp.groupTitle))
-                      }
-                      className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left"
+                    <p className="text-xs text-stone-500">{kpi.label}</p>
+                    <p
+                      className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
+                        kpi.urgent && Number(kpi.val) > 0 ? 'text-red-700' : 'text-stone-950'
+                      }`}
                     >
-                      <span className="text-[11px] font-extrabold uppercase tracking-[0.12em] text-[#5B21B6]">
-                        {grp.groupTitle}
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        {groupBadges > 0 && (
-                          <span className="rounded-full bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-800 tabular-nums">
-                            {groupBadges}
-                          </span>
-                        )}
-                        {isGroupOpen ? (
-                          <ChevronDown className="h-4 w-4 text-[#5B21B6]" />
-                        ) : (
-                          <ChevronRight className="h-4 w-4 text-stone-400" />
-                        )}
+                      {kpi.val}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <h2 className="text-sm font-semibold text-stone-700">
+                Áreas de Administração
+              </h2>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {sidebarGroups.map((grp) => {
+                  const groupBadges = grp.items.reduce((acc, it) => acc + (it.badge ?? 0), 0);
+                  const previewIcon = grp.items[0]?.icon;
+                  return (
+                    <button
+                      key={grp.groupTitle}
+                      type="button"
+                      onClick={() => navigateToGroup(grp.groupTitle)}
+                      className="group flex h-full flex-col justify-between rounded-2xl border border-stone-200 bg-white p-5 text-left transition-all hover:border-[#5B21B6] hover:shadow-sm"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-purple-100/80 text-[#4C1D95] group-hover:bg-[#4C1D95] group-hover:text-white transition-colors">
+                          {previewIcon}
+                        </div>
+                        <div className="flex items-center gap-2 text-xs text-stone-500 tabular-nums">
+                          {groupBadges > 0 && (
+                            <span className="font-mono font-bold text-amber-800">
+                              {groupBadges} pendente{groupBadges === 1 ? '' : 's'}
+                            </span>
+                          )}
+                          <ChevronRight className="h-4 w-4 text-stone-400 group-hover:text-[#4C1D95] group-hover:translate-x-0.5 transition-all" aria-hidden="true" />
+                        </div>
+                      </div>
+
+                      <div className="mt-4">
+                        <h3 className="text-sm font-bold text-[#2E1065]">
+                          {grp.groupTitle}
+                        </h3>
+                        <p className="mt-1.5 text-xs leading-relaxed text-stone-600">
+                          {ADMIN_GROUP_DESCRIPTIONS[grp.groupTitle] || ''}
+                        </p>
+                      </div>
+
+                      <div className="mt-4 flex items-center justify-between border-t border-stone-100 pt-3 text-xs text-stone-500 tabular-nums">
+                        <span>{grp.items.length} secções</span>
+                        <span className="font-semibold text-[#4C1D95] group-hover:underline">
+                          Abrir →
+                        </span>
                       </div>
                     </button>
-
-                    {isGroupOpen && (
-                      <div className="px-2 pb-2 space-y-0.5">
-                        {grp.items.map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => selectTabWithGroup(item.id)}
-                            className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors ${
-                              tab === item.id
-                                ? 'bg-[#4C1D95] text-white'
-                                : 'text-stone-700 hover:bg-purple-100/60 hover:text-[#2E1065]'
-                            }`}
-                          >
-                            {item.icon}
-                            <span className="truncate">{item.label}</span>
-                            {item.badge !== undefined && item.badge > 0 && (
-                              <span
-                                className={`ml-auto rounded-full px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
-                                  tab === item.id
-                                    ? 'bg-white/20 text-white'
-                                    : 'bg-amber-100 text-amber-800'
-                                }`}
-                              >
-                                {item.badge}
-                              </span>
-                            )}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
-          </aside>
+          </div>
+        )}
 
-          {/* Main Admin Viewport */}
-          <main className="lg:col-span-9 space-y-6">
+        {/* ================================================================ */}
+        {/* VIEW 2: DEDICATED CATEGORY SUBMENU VIEW (WITH BACK BUTTON)       */}
+        {/* ================================================================ */}
+        {route.view === 'group' && activeGroupObj && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-purple-100 pb-4">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={navigateBack}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-purple-200 bg-white px-4 py-2 text-xs font-semibold text-[#4C1D95] hover:bg-purple-50 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                    <span>Voltar</span>
+                  </button>
+                  <nav aria-label="Caminho de navegação" className="flex items-center gap-2 text-xs text-stone-500">
+                    <button
+                      type="button"
+                      onClick={navigateToHub}
+                      className="hover:text-[#4C1D95] hover:underline"
+                    >
+                      Administração
+                    </button>
+                    <span aria-hidden="true">/</span>
+                    <span className="font-semibold text-[#2E1065]">{activeGroupObj.groupTitle}</span>
+                  </nav>
+                </div>
+                <h1 className="font-serif text-2xl sm:text-3xl font-bold text-[#2E1065]">
+                  {activeGroupObj.groupTitle}
+                </h1>
+                <p className="text-sm text-stone-600 max-w-2xl">
+                  {ADMIN_GROUP_DESCRIPTIONS[activeGroupObj.groupTitle] || 'Seleccione uma secção para abrir a página correspondente.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {activeGroupObj.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => selectTabWithGroup(item.id)}
+                  className="group flex items-center justify-between gap-4 rounded-2xl border border-stone-200 bg-white p-5 text-left transition-all hover:border-[#5B21B6] hover:shadow-sm"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-purple-100/80 text-[#4C1D95] group-hover:bg-[#4C1D95] group-hover:text-white transition-colors">
+                      {item.icon}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#2E1065] truncate">{item.label}</p>
+                      <p className="mt-0.5 text-xs text-stone-500">
+                        {item.badge !== undefined && item.badge > 0
+                          ? `${item.badge} pendente${item.badge === 1 ? '' : 's'}`
+                          : 'Abrir página'}
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-stone-400 group-hover:text-[#4C1D95] group-hover:translate-x-0.5 transition-all" aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* ================================================================ */}
+        {/* VIEW 3: DEDICATED DETAIL / PAGE VIEW (FULL WIDTH + BACK BUTTON)  */}
+        {/* ================================================================ */}
+        {route.view === 'tab' && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-purple-100 pb-4 no-print">
+              <div className="space-y-2 min-w-0">
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={navigateBack}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-purple-200 bg-white px-4 py-2 text-xs font-semibold text-[#4C1D95] hover:bg-purple-50 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                    <span>Voltar</span>
+                  </button>
+                  <nav aria-label="Caminho de navegação" className="flex flex-wrap items-center gap-1.5 text-xs text-stone-500">
+                    <button
+                      type="button"
+                      onClick={navigateToHub}
+                      className="hover:text-[#4C1D95] hover:underline"
+                    >
+                      Administração
+                    </button>
+                    {activeGroupObj && (
+                      <>
+                        <span aria-hidden="true">/</span>
+                        <button
+                          type="button"
+                          onClick={() => navigateToGroup(activeGroupObj.groupTitle)}
+                          className="hover:text-[#4C1D95] hover:underline"
+                        >
+                          {activeGroupObj.groupTitle}
+                        </button>
+                      </>
+                    )}
+                    <span aria-hidden="true">/</span>
+                    <span className="font-semibold text-[#2E1065]">
+                      {activeTabItem?.label || previousLabel}
+                    </span>
+                  </nav>
+                </div>
+                <h1 className="font-serif text-2xl sm:text-3xl font-bold text-[#2E1065]">
+                  {activeTabItem?.label || 'Gestão Administrativa'}
+                </h1>
+              </div>
+
+              <button
+                type="button"
+                onClick={navigateToHub}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-4 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50 whitespace-nowrap shrink-0"
+              >
+                Início Admin
+              </button>
+            </div>
+
+            <main className="space-y-6">
             {/* ============================================================== */}
             {/* 1. DASHBOARD                                                   */}
             {/* ============================================================== */}
@@ -2398,6 +2604,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                     id: n.id,
                                     title: n.title,
                                     meta: `${n.category} · Autor: ${n.authorName || 'ORERA'} · ${n.publishedAt}`,
+                                    sourceTable: n.sourceTable,
                                   })
                                 }
                                 className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 shrink-0"
@@ -2594,9 +2801,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       <button
                         type="button"
                         onClick={async () => {
-                          await authFetch(`./api/publications/comments/${c.id}`, { method: 'DELETE' });
+                          await deleteSupabaseComment(c.id);
                           await loadAllAdmin();
-                          showSuccess('Comentário removido pela moderação.');
+                          showSuccess('Comentário removido pela moderação no Supabase.');
                         }}
                         className="rounded border border-red-200 px-2.5 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-50 shrink-0"
                       >
@@ -3816,7 +4023,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                               Aprovar
                             </button>
                             {m.cardNumber && (
-                              <button type="button" onClick={() => handleCardStatusToggle(m.membershipId, m.cardStatus)} className="rounded bg-[#4C1D95] px-2.5 py-1 text-white font-semibold">
+                              <button type="button" onClick={() => handleCardStatusToggle(m.membershipId, m.cardStatus, m.userUid)} className="rounded bg-[#4C1D95] px-2.5 py-1 text-white font-semibold">
                                 {m.cardStatus === 'ativo' ? 'Desactivar' : 'Activar'}
                               </button>
                             )}
@@ -4327,8 +4534,9 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                 </div>
               </div>
             )}
-          </main>
-        </div>
+            </main>
+          </div>
+        )}
       </div>
 
       {/* Styled Confirmation Modal for Superadmin Universal Deletion */}

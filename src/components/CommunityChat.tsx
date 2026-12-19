@@ -15,7 +15,16 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { authFetch } from '../lib/authClient';
+import { getSupabaseClient } from '../lib/supabase';
+import {
+  addGroupMemberSupabase,
+  createChatGroupSupabase,
+  loadChatGroupsSupabase,
+  loadGroupMessagesAndMembersSupabase,
+  reportChatMessageSupabase,
+  sendGroupMessageSupabase,
+  submitModerationAppealSupabase,
+} from '../lib/supabaseService';
 import type {
   ChatGroupItem,
   ChatGroupMemberItem,
@@ -40,7 +49,7 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [members, setMembers] = useState<ChatGroupMemberItem[]>([]);
   const [availableMembers, setAvailableMembers] = useState<
-    Array<{ id: number; displayName: string; role: string; avatarUrl: string | null }>
+    Array<{ id: number; uid: string; displayName: string; role: string; avatarUrl: string | null }>
   >([]);
   const [moderationCases, setModerationCases] = useState<ModerationCaseItem[]>([]);
   const [loadingGroups, setLoadingGroups] = useState(true);
@@ -77,50 +86,40 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
   }, [initialGroupId, onClearInitialGroup]);
 
   const loadGroups = useCallback(async () => {
+    const uid = session.user.uid;
+    if (!uid) {
+      setLoadingGroups(false);
+      return;
+    }
     try {
-      const res = await authFetch('./api/community/groups');
-      if (res.ok) {
-        const json = (await res.json()) as {
-          groups?: ChatGroupItem[];
-          moderationCases?: ModerationCaseItem[];
-        };
-        const list = json.groups ?? [];
+      const res = await loadChatGroupsSupabase(uid);
+      if (res.ok && res.data) {
+        const list = res.data.groups ?? [];
         setGroups(list);
-        setModerationCases(json.moderationCases ?? []);
+        setModerationCases(res.data.moderationCases ?? []);
         setActiveGroupId((prev) => {
           if (initialGroupId && list.some((g) => g.id === initialGroupId)) return initialGroupId;
           if (prev && list.some((g) => g.id === prev)) return prev;
           return list[0]?.id ?? null;
         });
+      } else if (res.error) {
+        setFeedback({ ok: false, text: res.error });
       }
     } finally {
       setLoadingGroups(false);
     }
-  }, [initialGroupId]);
+  }, [initialGroupId, session.user.uid]);
 
   const loadMessages = useCallback(async (groupId: number) => {
     setLoadingMsgs(true);
     try {
-      const [msgRes, memRes] = await Promise.all([
-        authFetch(`./api/community/groups/${groupId}/messages`),
-        authFetch(`./api/community/groups/${groupId}/members`),
-      ]);
-      if (msgRes.ok) {
-        const msgJson = (await msgRes.json()) as { messages?: ChatMessageItem[] };
-        setMessages(msgJson.messages ?? []);
-      }
-      if (memRes.ok) {
-        const memJson = (await memRes.json()) as {
-          members?: ChatGroupMemberItem[];
-          availableMembers?: Array<{
-            id: number;
-            displayName: string;
-            role: string;
-            avatarUrl: string | null;
-          }>;
-        };
-        setMembers(memJson.members ?? []);
-        setAvailableMembers(memJson.availableMembers ?? []);
+      const res = await loadGroupMessagesAndMembersSupabase(groupId);
+      if (res.ok && res.data) {
+        setMessages(res.data.messages ?? []);
+        setMembers(res.data.members ?? []);
+        setAvailableMembers(res.data.availableMembers ?? []);
+      } else if (res.error) {
+        setFeedback({ ok: false, text: res.error });
       }
     } finally {
       setLoadingMsgs(false);
@@ -134,10 +133,35 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
   useEffect(() => {
     if (!activeGroupId) return;
     void loadMessages(activeGroupId);
+
+    const sb = getSupabaseClient();
+    const channel = sb
+      ? sb
+          .channel(`orera_chat_group_${activeGroupId}`)
+          .on(
+            'postgres_changes',
+            {
+              event: '*',
+              schema: 'public',
+              table: 'chat_messages',
+              filter: `group_id=eq.${activeGroupId}`,
+            },
+            () => {
+              void loadMessages(activeGroupId);
+            },
+          )
+          .subscribe()
+      : null;
+
     const interval = window.setInterval(() => {
       void loadMessages(activeGroupId);
-    }, 6000);
-    return () => window.clearInterval(interval);
+    }, 15000);
+    return () => {
+      window.clearInterval(interval);
+      if (sb && channel) {
+        void sb.removeChannel(channel);
+      }
+    };
   }, [activeGroupId, loadMessages]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -172,18 +196,19 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
     setSending(true);
     setFeedback(null);
     try {
-      const res = await authFetch(`./api/community/groups/${activeGroupId}/messages`, {
-        method: 'POST',
-        body: JSON.stringify({
-          content: messageText.trim(),
-          replyToId: replyTo?.id ?? null,
-          attachmentUrl: attachment?.url ?? null,
-          attachmentName: attachment?.name ?? null,
-        }),
+      const res = await sendGroupMessageSupabase({
+        groupId: activeGroupId,
+        senderName: session.user.displayName,
+        senderAvatar: session.user.avatarUrl,
+        senderRole: session.user.role,
+        content: messageText.trim(),
+        replyToId: replyTo?.id ?? null,
+        attachmentUrl: attachment?.url ?? null,
+        attachmentType: attachment?.type ?? null,
+        attachmentName: attachment?.name ?? null,
       });
-      const json = (await res.json()) as { error?: string; message?: ChatMessageItem };
       if (!res.ok) {
-        setFeedback({ ok: false, text: json.error || 'Não foi possível enviar a mensagem.' });
+        setFeedback({ ok: false, text: res.error || 'Não foi possível enviar a mensagem.' });
         return;
       }
       setMessageText('');
@@ -199,50 +224,48 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
   const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newGroupName.trim().length < 3) return;
-    const res = await authFetch('./api/community/groups', {
-      method: 'POST',
-      body: JSON.stringify({ name: newGroupName.trim(), description: newGroupDesc.trim() }),
-    });
-    const json = (await res.json()) as { group?: ChatGroupItem; error?: string };
-    if (res.ok && json.group) {
+    const res = await createChatGroupSupabase(newGroupName.trim(), newGroupDesc.trim());
+    if (res.ok && res.data) {
       setNewGroupName('');
       setNewGroupDesc('');
       setShowCreateGroup(false);
       await loadGroups();
-      setActiveGroupId(json.group.id);
+      setActiveGroupId(res.data.id);
     } else {
-      setFeedback({ ok: false, text: json.error || 'Erro ao criar grupo.' });
+      setFeedback({ ok: false, text: res.error || 'Erro ao criar grupo.' });
     }
   };
 
-  const handleAddParticipant = async (targetUserId: number, groupRole: 'membro' | 'admin' = 'membro') => {
+  const handleAddParticipant = async (targetUserId: number, groupRole: 'membro' | 'admin' = 'membro', explicitUid?: string) => {
     if (!activeGroupId) return;
-    const res = await authFetch(`./api/community/groups/${activeGroupId}/members`, {
-      method: 'POST',
-      body: JSON.stringify({ userId: targetUserId, groupRole }),
-    });
+    const targetUid =
+      explicitUid || availableMembers.find((u) => u.id === targetUserId)?.uid;
+    if (!targetUid) {
+      setFeedback({ ok: false, text: 'Identificador de utilizador não encontrado.' });
+      return;
+    }
+    const res = await addGroupMemberSupabase(activeGroupId, targetUid, groupRole);
     if (res.ok) {
       await loadMessages(activeGroupId);
       setFeedback({ ok: true, text: 'Participante actualizado no grupo.' });
     } else {
-      const json = (await res.json().catch(() => ({}))) as { error?: string };
-      setFeedback({ ok: false, text: json.error || 'Sem permissão para gerir participantes.' });
+      setFeedback({ ok: false, text: res.error || 'Sem permissão para gerir participantes.' });
     }
   };
 
   const handleReportMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!reportingMsg || !reportReason.trim()) return;
-    const res = await authFetch(`./api/community/messages/${reportingMsg.id}/report`, {
-      method: 'POST',
-      body: JSON.stringify({ reason: reportReason.trim() }),
-    });
-    const json = (await res.json()) as { message?: string; error?: string };
+    const res = await reportChatMessageSupabase(
+      reportingMsg.id,
+      reportingMsg.content,
+      reportReason.trim(),
+    );
     setReportingMsg(null);
     setReportReason('');
     setFeedback({
       ok: res.ok,
-      text: json.message || json.error || 'Denúncia registada.',
+      text: res.ok ? 'Denúncia registada com sucesso.' : res.error || 'Erro ao registar denúncia.',
     });
     if (activeGroupId) await loadMessages(activeGroupId);
   };
@@ -250,14 +273,13 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
   const handleSubmitAppeal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!appealCaseId || !appealText.trim()) return;
-    const res = await authFetch(`./api/community/moderation/${appealCaseId}/appeal`, {
-      method: 'POST',
-      body: JSON.stringify({ appealText: appealText.trim() }),
-    });
-    const json = (await res.json()) as { message?: string; error?: string };
+    const res = await submitModerationAppealSupabase(appealCaseId, appealText.trim());
     setAppealCaseId(null);
     setAppealText('');
-    setFeedback({ ok: res.ok, text: json.message || json.error || 'Recurso enviado.' });
+    setFeedback({
+      ok: res.ok,
+      text: res.ok ? 'Recurso enviado para análise.' : res.error || 'Erro ao enviar recurso.',
+    });
     await loadGroups();
   };
 
@@ -644,7 +666,7 @@ export const CommunityChat: React.FC<CommunityChatProps> = ({
                       <span className="font-semibold text-[#2E1065]">{u.displayName}</span>
                       <button
                         type="button"
-                        onClick={() => void handleAddParticipant(u.id, 'membro')}
+                        onClick={() => void handleAddParticipant(u.id, 'membro', u.uid)}
                         className="inline-flex items-center gap-1 rounded-full bg-[#4C1D95] px-3 py-1 text-[11px] font-bold text-white"
                       >
                         <UserPlus className="h-3 w-3" /> Adicionar

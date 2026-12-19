@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   Bell,
   BookOpen,
   Calendar,
   Camera,
   CheckCircle2,
+  ChevronRight,
   CreditCard,
   FileText,
   LayoutDashboard,
@@ -17,8 +19,16 @@ import {
   User,
   Users,
 } from 'lucide-react';
-import { authFetch, getCurrentAuthUser, logOut } from '../lib/authClient';
+import { getCurrentAuthUser, logOut } from '../lib/authClient';
 import { saveSupabaseProfileDetails } from '../lib/supabaseData';
+import {
+  loadFollowCountsForUserSupabase,
+  loadMemberDashboardSupabase,
+  loadUsersDirectorySupabase,
+  markNotificationReadSupabase,
+  sendInternalMessageSupabase,
+  submitSuggestionSupabase,
+} from '../lib/supabaseService';
 import { MemberDigitalCard } from './MemberDigitalCard';
 import { CommunityChat } from './CommunityChat';
 import { UserProfileModal } from './UserProfileModal';
@@ -144,7 +154,11 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   onSessionRefresh,
   onVerifyCardToken,
 }) => {
+  const [viewMode, setViewMode] = useState<'hub' | 'tab'>(
+    initialTab && initialTab !== 'overview' ? 'tab' : 'hub',
+  );
   const [tab, setTab] = useState<MemberTab>(initialTab);
+  const [tabHistory, setTabHistory] = useState<Array<'hub' | MemberTab>>([]);
   const [data, setData] = useState<MemberDashboardPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -158,10 +172,51 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   });
 
   useEffect(() => {
-    if (initialTab) {
+    if (initialTab && initialTab !== 'overview') {
       setTab(initialTab);
+      setViewMode('tab');
+      setTabHistory(['hub']);
+    } else if (initialTab === 'overview') {
+      setTab('overview');
+      setViewMode('hub');
+      setTabHistory([]);
     }
   }, [initialTab]);
+
+  const navigateMemberTab = (nextTab: MemberTab) => {
+    if (nextTab === 'overview') {
+      setTabHistory([]);
+      setTab('overview');
+      setViewMode('hub');
+    } else {
+      setTabHistory((prev) => [...prev, viewMode === 'hub' ? 'hub' : tab]);
+      setTab(nextTab);
+      setViewMode('tab');
+    }
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const navigateMemberBack = () => {
+    if (tabHistory.length > 0) {
+      const prevTarget = tabHistory[tabHistory.length - 1];
+      setTabHistory((prev) => prev.slice(0, -1));
+      if (prevTarget === 'hub') {
+        setTab('overview');
+        setViewMode('hub');
+      } else {
+        setTab(prevTarget);
+        setViewMode('tab');
+      }
+    } else {
+      setTab('overview');
+      setViewMode('hub');
+    }
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
 
   // Profile form state
   const [displayName, setDisplayName] = useState(session.user.displayName);
@@ -191,13 +246,16 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   const loadDashboard = async () => {
     setLoading(true);
     try {
-      const res = await authFetch('./api/member/dashboard');
-      const ct = res.headers.get('content-type') || '';
-      if (res.ok && ct.includes('application/json')) {
-        setData(await res.json());
+      const uid = session.user.uid;
+      if (!uid) return;
+      const res = await loadMemberDashboardSupabase(uid, session.user.role);
+      if (res.ok && res.data) {
+        setData(res.data);
+      } else if (res.error) {
+        showNotice(res.error);
       }
-    } catch {
-      // Static environment omits /api/member/dashboard
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Erro ao carregar área de membros.');
     } finally {
       setLoading(false);
     }
@@ -221,83 +279,51 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
   const loadDirectoryAndFollowStats = async () => {
     setDirectoryLoading(true);
     try {
-      const [dirRes, meRes] = await Promise.all([
-        authFetch('./api/users/directory').catch(() => fetch('./api/users/directory')),
-        authFetch(`./api/users/${session.user.id}/profile`).catch(() =>
-          fetch(`./api/users/${session.user.id}/profile`),
-        ),
+      const uid = session.user.uid || null;
+      const [dirRes, counts] = await Promise.all([
+        loadUsersDirectorySupabase(uid),
+        uid ? loadFollowCountsForUserSupabase(uid) : Promise.resolve({ followers: 0, following: 0 }),
       ]);
-      if (dirRes.ok && (dirRes.headers.get('content-type') || '').includes('application/json')) {
-        const json = (await dirRes.json()) as { users?: PublicUserProfile[] };
-        setDirectoryUsers(Array.isArray(json.users) ? json.users : []);
+      if (dirRes.ok && dirRes.data) {
+        setDirectoryUsers(dirRes.data);
       }
-      if (meRes.ok && (meRes.headers.get('content-type') || '').includes('application/json')) {
-        const json = (await meRes.json()) as { profile?: PublicUserProfile };
-        if (json.profile) {
-          setMyFollowCounts({
-            followers: json.profile.followersCount ?? 0,
-            following: json.profile.followingCount ?? 0,
-          });
-        }
-      }
+      setMyFollowCounts(counts);
     } catch {
-      // Offline / static deployment fallback
+      // Keep previous state cleanly
     } finally {
       setDirectoryLoading(false);
     }
   };
 
   useEffect(() => {
-    loadDashboard();
+    void loadDashboard();
     void loadDirectoryAndFollowStats();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session.user.id]);
+  }, [session.user.id, session.user.uid]);
 
   const showNotice = (msg: string) => {
     setFeedback(msg);
-    setTimeout(() => setFeedback(null), 4000);
+    setTimeout(() => setFeedback(null), 5000);
   };
 
   const persistProfileChanges = async (overrideAvatar?: string) => {
     const nextAvatar = overrideAvatar !== undefined ? overrideAvatar : avatarUrl;
     const authUser = await getCurrentAuthUser();
-    if (authUser) {
+    if (!authUser) {
+      showNotice('Sessão expirada. Entre novamente com a sua conta Google.');
+      return;
+    }
+    try {
       await saveSupabaseProfileDetails(authUser, {
         displayName,
         avatarUrl: nextAvatar,
         phone,
       });
+      await onSessionRefresh();
+      showNotice('Perfil actualizado com sucesso no Supabase.');
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Erro ao actualizar perfil no Supabase.');
     }
-
-    try {
-      const res = await authFetch('./api/me/profile', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          displayName,
-          phone,
-          province,
-          district,
-          bio,
-          avatarUrl: nextAvatar,
-          photoConsent,
-          isMinor,
-          guardianConsent,
-          notificationPrefs: prefs,
-        }),
-      });
-      const ct = res.headers.get('content-type') || '';
-      if (res.ok && ct.includes('application/json')) {
-        const json = await res.json();
-        await onSessionRefresh();
-        showNotice(json.message || 'Perfil atualizado.');
-        return;
-      }
-    } catch {
-      // Static environment falls back to Supabase profiles
-    }
-
-    await onSessionRefresh();
-    showNotice('Perfil atualizado com sucesso.');
   };
 
   const handleAvatarFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -323,34 +349,52 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('./api/messages', {
-      method: 'POST',
-      body: JSON.stringify({ recipientRole: 'coordenacao', subject: msgSubject, body: msgBody }),
+    if (!session.user.uid) {
+      showNotice('Inicie sessão para enviar mensagens internas.');
+      return;
+    }
+    const res = await sendInternalMessageSupabase({
+      senderId: session.user.uid,
+      senderName: session.user.displayName,
+      senderEmail: session.user.email,
+      recipientRole: 'coordenacao',
+      subject: msgSubject,
+      body: msgBody,
     });
     if (res.ok) {
       setMsgSubject('');
       setMsgBody('');
       await loadDashboard();
       showNotice('Mensagem interna enviada à coordenação.');
+    } else {
+      showNotice(res.error || 'Não foi possível enviar a mensagem.');
     }
   };
 
   const handleSendSuggestion = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('./api/suggestions', {
-      method: 'POST',
-      body: JSON.stringify({ category: sugCategory, title: sugTitle, description: sugDesc }),
+    if (!session.user.uid) {
+      showNotice('Inicie sessão para registar sugestões.');
+      return;
+    }
+    const res = await submitSuggestionSupabase({
+      userId: session.user.uid,
+      category: sugCategory,
+      title: sugTitle,
+      description: sugDesc,
     });
     if (res.ok) {
       setSugTitle('');
       setSugDesc('');
       await loadDashboard();
       showNotice('Sugestão registada com sucesso.');
+    } else {
+      showNotice(res.error || 'Não foi possível registar a sugestão.');
     }
   };
 
   const handleReadNotification = async (id: number) => {
-    await authFetch(`./api/notifications/${id}/read`, { method: 'PATCH' });
+    await markNotificationReadSupabase(id);
     await loadDashboard();
     await onSessionRefresh();
   };
@@ -443,41 +487,184 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          {/* Sidebar Menu */}
-          <aside className="lg:col-span-3 no-print">
-            <div className="rounded-xl border border-stone-200 bg-white p-2 flex lg:flex-col gap-1 overflow-x-auto">
-              {menuItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTab(item.id)}
-                  className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    tab === item.id
-                      ? 'bg-[#4C1D95] text-white'
-                      : 'text-stone-700 hover:bg-stone-100'
-                  }`}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                  {item.id === 'notifications' && session.unreadNotifications > 0 && (
-                    <span className="ml-auto font-mono text-xs opacity-90 tabular-nums">
-                      ({session.unreadNotifications})
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-          </aside>
-
-          {/* Main Content */}
-          <main className="lg:col-span-9 space-y-6">
+        {viewMode === 'hub' ? (
+          <div className="space-y-6">
             {loading && !data ? (
               <div className="rounded-xl border border-stone-200 bg-white p-8 text-sm text-stone-500">
                 A carregar a sua área de membro...
               </div>
             ) : (
               <>
+                {!data?.isApprovedMember && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-5">
+                    <h2 className="text-base font-semibold text-stone-900">
+                      Estado da Adesão:{' '}
+                      {session.membership ? session.membership.status : 'Ainda não solicitada'}
+                    </h2>
+                    <p className="mt-1 text-sm text-stone-700">
+                      {session.membership?.status === 'pendente'
+                        ? 'A sua candidatura foi recebida e encontra-se em análise pela administração para emissão do Cartão Digital.'
+                        : 'Para receber o seu Cartão Digital de Membro ORERA e acesso completo a documentos internos, submeta a sua candidatura.'}
+                    </p>
+                    {!session.membership && (
+                      <button
+                        type="button"
+                        onClick={onOpenAuth}
+                        className="mt-3 rounded-lg bg-[#4C1D95] px-4 py-2 text-xs font-semibold text-white hover:bg-[#3B0764]"
+                      >
+                        Candidatar-me a Membro / Voluntária
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+                  <button
+                    type="button"
+                    onClick={() => navigateMemberTab('card')}
+                    className="rounded-xl border border-stone-200 bg-white p-4 text-left hover:border-purple-300 transition-colors"
+                  >
+                    <p className="text-xs text-stone-500">Cartão Digital</p>
+                    <p className="mt-1 font-mono text-sm font-bold text-stone-950">
+                      {session.card ? session.card.cardNumber : 'Candidato Pendente'}
+                    </p>
+                    <p className="mt-0.5 text-[11px] font-semibold text-[#4C1D95]">
+                      {session.card ? 'Ver cartão →' : 'Ver modelo →'}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateMemberTab('events')}
+                    className="rounded-xl border border-stone-200 bg-white p-4 text-left hover:border-purple-300 transition-colors"
+                  >
+                    <p className="text-xs text-stone-500">Eventos Disponíveis</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-stone-950 tabular-nums">
+                      {data?.events.length ?? 0}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateMemberTab('documents')}
+                    className="rounded-xl border border-stone-200 bg-white p-4 text-left hover:border-purple-300 transition-colors"
+                  >
+                    <p className="text-xs text-stone-500">Documentos</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-stone-950 tabular-nums">
+                      {data?.documents.length ?? 0}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateMemberTab('notifications')}
+                    className="rounded-xl border border-stone-200 bg-white p-4 text-left hover:border-purple-300 transition-colors"
+                  >
+                    <p className="text-xs text-stone-500">Notificações</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-[#4C1D95] tabular-nums">
+                      {session.unreadNotifications}
+                    </p>
+                  </button>
+                </div>
+
+                <div className="space-y-3">
+                  <h2 className="text-sm font-semibold text-stone-700">
+                    Secções da Área de Membros
+                  </h2>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                    {menuItems
+                      .filter((item) => item.id !== 'overview')
+                      .map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => navigateMemberTab(item.id)}
+                          className="group flex items-center justify-between gap-3 rounded-xl border border-stone-200 bg-white p-4 text-left transition-all hover:border-[#5B21B6] hover:shadow-sm"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-purple-100/80 text-[#4C1D95] group-hover:bg-[#4C1D95] group-hover:text-white transition-colors">
+                              {item.icon}
+                            </span>
+                            <div className="min-w-0">
+                              <span className="block truncate text-sm font-bold text-[#2E1065]">
+                                {item.label}
+                              </span>
+                              {item.id === 'notifications' && session.unreadNotifications > 0 && (
+                                <span className="block text-xs text-[#5B21B6] tabular-nums">
+                                  {session.unreadNotifications} por ler
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <ChevronRight className="h-4 w-4 shrink-0 text-stone-400 group-hover:text-[#4C1D95]" aria-hidden="true" />
+                        </button>
+                      ))}
+                  </div>
+                </div>
+
+                {data && data.announcements.length > 0 && (
+                  <div className="rounded-xl border border-stone-200 bg-white p-6">
+                    <h2 className="text-base font-semibold text-stone-950">
+                      Comunicados Internos
+                    </h2>
+                    <div className="mt-4 divide-y divide-stone-100">
+                      {data.announcements.map((ann) => (
+                        <div key={ann.id} className="py-3">
+                          <p className="text-sm font-semibold text-stone-900">{ann.title}</p>
+                          <p className="mt-1 text-sm text-stone-600">{ann.content}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-purple-100 pb-4 no-print">
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={navigateMemberBack}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-purple-200 bg-white px-4 py-2 text-xs font-semibold text-[#4C1D95] hover:bg-purple-50 transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                    <span>Voltar</span>
+                  </button>
+                  <nav aria-label="Caminho de navegação" className="flex items-center gap-2 text-xs text-stone-500">
+                    <button
+                      type="button"
+                      onClick={() => navigateMemberTab('overview')}
+                      className="hover:text-[#4C1D95] hover:underline"
+                    >
+                      Área de Membros
+                    </button>
+                    <span aria-hidden="true">/</span>
+                    <span className="font-semibold text-[#2E1065]">
+                      {menuItems.find((m) => m.id === tab)?.label || 'Secção'}
+                    </span>
+                  </nav>
+                </div>
+                <h2 className="font-serif text-2xl font-bold text-[#2E1065]">
+                  {menuItems.find((m) => m.id === tab)?.label || 'Área de Membros'}
+                </h2>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => navigateMemberTab('overview')}
+                className="inline-flex min-h-[40px] items-center rounded-lg border border-stone-200 bg-white px-4 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50 whitespace-nowrap shrink-0"
+              >
+                Menu de Membros
+              </button>
+            </div>
+
+            <main className="space-y-6">
+              {loading && !data ? (
+                <div className="rounded-xl border border-stone-200 bg-white p-8 text-sm text-stone-500">
+                  A carregar conteúdo...
+                </div>
+              ) : (
+                <>
                 {/* VISÃO GERAL */}
                 {tab === 'overview' && (
                   <div className="space-y-6">
@@ -1136,6 +1323,7 @@ export const MemberWorkspace: React.FC<MemberWorkspaceProps> = ({
             )}
           </main>
         </div>
+        )}
       </div>
 
       <UserProfileModal

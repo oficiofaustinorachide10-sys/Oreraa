@@ -1,22 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Building2, FileText, FolderKanban, LogOut, Megaphone } from 'lucide-react';
-import { authFetch, logOut } from '../lib/authClient';
-import type {
-  AnnouncementItem,
-  DocumentItem,
-  PartnerItem,
-  ProjectItem,
-  SessionData,
-} from '../types/orera';
+import { ArrowLeft, Building2, FileText, FolderKanban, LogOut, Megaphone } from 'lucide-react';
+import { logOut } from '../lib/authClient';
+import {
+  loadPartnerDashboardSupabase,
+  type PartnerDashboardData,
+} from '../lib/supabaseService';
+import type { SessionData } from '../types/orera';
 import type { WorkspaceArea } from './Header';
-
-interface PartnerDashboardData {
-  partner: PartnerItem | null;
-  collaborativeProjects: ProjectItem[];
-  institutionalProjects: ProjectItem[];
-  documents: DocumentItem[];
-  announcements: AnnouncementItem[];
-}
 
 interface PartnerWorkspaceProps {
   session: SessionData;
@@ -31,20 +21,26 @@ export const PartnerWorkspace: React.FC<PartnerWorkspaceProps> = ({
 }) => {
   const [data, setData] = useState<PartnerDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const load = async () => {
       setLoading(true);
+      setErrorMsg(null);
       try {
-        const res = await authFetch('/api/partner/dashboard');
-        if (res.ok) {
-          setData(await res.json());
+        const res = await loadPartnerDashboardSupabase();
+        if (res.ok && res.data) {
+          setData(res.data);
+        } else {
+          setErrorMsg(res.error || 'Não foi possível carregar a área de parceiros.');
         }
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Erro ao consultar Supabase.');
       } finally {
         setLoading(false);
       }
     };
-    load();
+    void load();
   }, []);
 
   const isStaff = ['administrador', 'superadministrador', 'coordenador', 'editor'].includes(
@@ -55,11 +51,21 @@ export const PartnerWorkspace: React.FC<PartnerWorkspaceProps> = ({
     <div className="pt-[84px] min-h-screen bg-[#F8F7FB]">
       <div className="border-b border-stone-200 bg-white">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
-          <div>
-            <p className="text-xs text-stone-500">Área Privada de Parceiros Institucionais</p>
-            <h1 className="text-lg font-bold text-stone-950">
-              {data?.partner?.organizationName || session.user.displayName}
-            </h1>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => onSelectArea('public')}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-purple-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#4C1D95] hover:bg-purple-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              <span>Voltar</span>
+            </button>
+            <div>
+              <p className="text-xs text-stone-500">Área Privada de Parceiros Institucionais</p>
+              <h1 className="text-lg font-bold text-stone-950">
+                {data?.partner?.organizationName || session.user.displayName}
+              </h1>
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -104,6 +110,10 @@ export const PartnerWorkspace: React.FC<PartnerWorkspaceProps> = ({
         {loading ? (
           <div className="rounded-xl border border-stone-200 bg-white p-8 text-sm text-stone-500">
             A carregar área de parceiros...
+          </div>
+        ) : errorMsg ? (
+          <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-sm text-red-800">
+            {errorMsg}
           </div>
         ) : !data?.partner ? (
           <div className="rounded-xl border border-stone-200 bg-white p-8">

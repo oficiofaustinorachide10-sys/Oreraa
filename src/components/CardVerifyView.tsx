@@ -27,20 +27,14 @@ export const CardVerifyView: React.FC<CardVerifyViewProps> = ({ token, onClose }
     const verify = async () => {
       setLoading(true);
       try {
-        const res = await fetch(`./api/cards/verify/${encodeURIComponent(token)}`);
-        const ct = res.headers.get('content-type') || '';
-        if (ct.includes('application/json')) {
-          setResult((await res.json()) as VerifyResult);
-          return;
-        }
-        throw new Error('Static verify fallback');
-      } catch {
         const sbRes = await verifySupabaseCardByToken(token);
         if (sbRes) {
           setResult(sbRes);
         } else {
-          setResult({ valid: false, error: 'Erro ao verificar autenticidade do cartão.' });
+          setResult({ valid: false, error: 'Cartão não encontrado ou verificação indisponível no Supabase.' });
         }
+      } catch {
+        setResult({ valid: false, error: 'Erro ao verificar autenticidade do cartão no Supabase.' });
       } finally {
         setLoading(false);
       }

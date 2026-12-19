@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { CheckCircle2, Download, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { resolveAssetUrl } from '../lib/assets';
@@ -29,33 +29,13 @@ function detectDeviceKind(): DeviceKind {
 
 export const DistributionGate: React.FC = () => {
   const { isInstallable, isIOS, install } = usePWAInstall();
-  const [info, setInfo] = useState<DistributionInfo>(DEFAULT_DISTRIBUTION_INFO);
+  const [info] = useState<DistributionInfo>(DEFAULT_DISTRIBUTION_INFO);
   const [installing, setInstalling] = useState(false);
   const [installSuccess, setInstallSuccess] = useState(false);
   const [showInstructions, setShowInstructions] = useState(false);
 
   const deviceKind = useMemo(() => detectDeviceKind(), []);
   const logoSrc = resolveAssetUrl('assets/aistudio/IMG_20261217_165149_ee4e5934.jpg');
-
-  useEffect(() => {
-    let active = true;
-    fetch('./api/app/distribution-info')
-      .then(async (res) => {
-        const ct = res.headers.get('content-type') || '';
-        if (res.ok && ct.includes('application/json')) {
-          const data = (await res.json()) as DistributionInfo;
-          if (active && data?.version) {
-            setInfo(data);
-          }
-        }
-      })
-      .catch(() => {
-        // Static deploy fallback
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const handleDownloadClick = async () => {
     if (deviceKind === 'android' && info.hasSignedApk && info.apkUrl) {

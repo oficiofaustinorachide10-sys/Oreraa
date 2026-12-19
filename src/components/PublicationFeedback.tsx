@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Check, Edit3, Lock, MapPin, MessageSquare, Send, ShieldCheck, Star, Trash2, User, UserPlus, X } from 'lucide-react';
-import { authFetch } from '../lib/authClient';
 import { UserProfileModal } from './UserProfileModal';
 import {
   addLocalFallbackComment,
@@ -9,11 +8,11 @@ import {
   fetchSupabasePublicationFeedback,
   getLocalFallbackEngagement,
   postSupabaseComment,
-  subscribeExpressRealtime,
   subscribePublicationRealtime,
   toggleLocalFallbackStarLike,
   toggleSupabaseStarLike,
 } from '../lib/supabaseData';
+import { updateCommentSupabase } from '../lib/supabaseService';
 import type {
   PublicationComment,
   PublicationEntityType,
@@ -121,31 +120,10 @@ export const PublicationActionBar: React.FC<PublicationActionBarProps> = ({
 
     try {
       let synced = false;
-
-      // 1. Primary Express PostgreSQL / Persistent Snapshot backend
-      try {
-        const res = await authFetch(`./api/publications/${entityType}/${entityId}/stars`, {
-          method: 'POST',
-          body: JSON.stringify({ rating: targetRating }),
-        });
-        const ct = res.headers.get('content-type') || '';
-        if (res.ok && ct.includes('application/json')) {
-          const json = (await res.json()) as { summary?: PublicationSummary };
-          if (json.summary) {
-            setLocalSummary(json.summary);
-            onSummaryChange?.(json.summary);
-            synced = true;
-          }
-        }
-      } catch {
-        // Static GitHub Pages fallback below
-      }
-
-      // Mirror permanently to Supabase too so cross-account / static sync stays consistent
       const sbResult = await toggleSupabaseStarLike(entityType, entityId, session.user.uid).catch(
         () => null,
       );
-      if (!synced && sbResult?.ok) {
+      if (sbResult?.ok) {
         const refreshed = await fetchSupabasePublicationFeedback(
           entityType,
           entityId,
@@ -283,29 +261,6 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
 
   const loadFeedback = useCallback(async () => {
     try {
-      let loadedFromExpress = false;
-
-      // 1. Express PostgreSQL backend is authoritative when active
-      try {
-        const url = `./api/publications/${entityType}/${entityId}/feedback`;
-        const res = session ? await authFetch(url).catch(() => fetch(url)) : await fetch(url);
-        const ct = res.headers.get('content-type') || '';
-        if (res.ok && ct.includes('application/json')) {
-          const json = (await res.json()) as {
-            summary?: PublicationSummary;
-            comments?: PublicationComment[];
-          };
-          if (json.summary) setSummary(json.summary);
-          if (Array.isArray(json.comments)) setComments(json.comments);
-          loadedFromExpress = true;
-        }
-      } catch {
-        // Static deployment omits Express API
-      }
-
-      if (loadedFromExpress) return;
-
-      // 2. Supabase fallback for static deployments
       const sbData = await fetchSupabasePublicationFeedback(
         entityType,
         entityId,
@@ -320,7 +275,7 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
         return;
       }
 
-      // 3. Static local fallback
+      // Local cache fallback when Supabase tables are not yet migrated
       const local = getLocalFallbackEngagement(entityType, entityId, session?.user.uid ?? null);
       setSummary((prev) => ({
         ...local.summary,
@@ -338,18 +293,8 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
     const unsubSb = subscribePublicationRealtime(entityType, entityId, () => {
       void loadFeedback();
     });
-    const unsubSse = subscribeExpressRealtime((evt) => {
-      if (
-        !evt.entityType ||
-        (evt.entityType === entityType && Number(evt.entityId) === entityId) ||
-        evt.topic === 'engagement'
-      ) {
-        void loadFeedback();
-      }
-    });
     return () => {
       unsubSb();
-      unsubSse();
     };
   }, [entityType, entityId, loadFeedback]);
 
@@ -368,38 +313,27 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
     setSavingStar(true);
     setFeedbackMsg(null);
     try {
-      const res = await authFetch(`./api/publications/${entityType}/${entityId}/stars`, {
-        method: 'POST',
-        body: JSON.stringify({ rating }),
-      });
-      const ct = res.headers.get('content-type') || '';
-      if (res.ok && ct.includes('application/json')) {
-        const json = (await res.json()) as {
-          summary?: PublicationSummary;
-          alreadyStarred?: boolean;
-          message?: string;
-        };
-        if (json.summary) {
-          setSummary(json.summary);
-          await onEngagementUpdated?.(json.summary);
-          setFeedbackMsg({
-            ok: true,
-            text:
-              json.message ||
-              `Avaliação permanente de ${rating} estrela(s) registada na sua conta.`,
-          });
-          void toggleSupabaseStarLike(entityType, entityId, session.user.uid).catch(() => null);
-          return;
-        }
-      }
       const sbRes = await toggleSupabaseStarLike(entityType, entityId, session.user.uid);
       if (sbRes?.ok) {
-        await loadFeedback();
+        const refreshed = await fetchSupabasePublicationFeedback(
+          entityType,
+          entityId,
+          session.user.uid,
+        );
+        if (refreshed.summary) {
+          setSummary(refreshed.summary);
+          await onEngagementUpdated?.(refreshed.summary);
+        }
         setFeedbackMsg({
           ok: true,
-          text: 'Estrela registada permanentemente na sua conta.',
+          text: `Avaliação permanente de ${rating} estrela(s) registada na sua conta.`,
         });
+        return;
       }
+      setFeedbackMsg({
+        ok: false,
+        text: 'Não foi possível guardar a avaliação no Supabase. Verifique a sessão e as políticas RLS.',
+      });
     } catch {
       setFeedbackMsg({ ok: false, text: 'Não foi possível guardar a avaliação em estrelas.' });
     } finally {
@@ -422,38 +356,18 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
       let postedComment: PublicationComment | null = null;
       let nextSummary: PublicationSummary | null = null;
 
-      try {
-        const res = await authFetch(`./api/publications/${entityType}/${entityId}/comments`, {
-          method: 'POST',
-          body: JSON.stringify({ content: clean }),
-        });
-        const ct = res.headers.get('content-type') || '';
-        if (res.ok && ct.includes('application/json')) {
-          const json = (await res.json()) as {
-            comment?: PublicationComment;
-            summary?: PublicationSummary;
-          };
-          if (json.comment) postedComment = json.comment;
-          if (json.summary) nextSummary = json.summary;
-        }
-      } catch {
-        // Static mode
-      }
-
-      if (!postedComment) {
-        const sbPosted = await postSupabaseComment(
-          entityType,
-          entityId,
-          {
-            userId: session.user.uid,
-            displayName: session.user.displayName,
-            avatarUrl: session.user.avatarUrl || '',
-          },
-          clean,
-        );
-        if (sbPosted) {
-          postedComment = sbPosted;
-        }
+      const sbPosted = await postSupabaseComment(
+        entityType,
+        entityId,
+        {
+          userId: session.user.uid,
+          displayName: session.user.displayName,
+          avatarUrl: session.user.avatarUrl || '',
+        },
+        clean,
+      );
+      if (sbPosted) {
+        postedComment = sbPosted;
       }
 
       if (!postedComment) {
@@ -469,6 +383,10 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
         );
         postedComment = localRes.comment;
         nextSummary = localRes.summary;
+        setFeedbackMsg({
+          ok: false,
+          text: 'Comentário guardado localmente (tabela publication_comments indisponível no Supabase).',
+        });
       }
 
       setCommentText('');
@@ -493,18 +411,19 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
     const clean = editingText.trim();
     if (clean.length < 2) return;
     try {
-      const res = await authFetch(`./api/publications/comments/${commentId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ content: clean }),
-      });
-      if (res.ok) {
-        const json = (await res.json()) as { comment?: PublicationComment };
-        if (json.comment) {
-          setComments((prev) => prev.map((c) => (c.id === commentId ? json.comment! : c)));
-        }
-        setEditingCommentId(null);
-        setEditingText('');
+      const res = await updateCommentSupabase(commentId, clean);
+      if (!res.ok) {
+        setFeedbackMsg({
+          ok: false,
+          text: res.error || 'Não foi possível editar o comentário no Supabase.',
+        });
+        return;
       }
+      if (res.data) {
+        setComments((prev) => prev.map((c) => (c.id === commentId ? res.data! : c)));
+      }
+      setEditingCommentId(null);
+      setEditingText('');
     } catch {
       setFeedbackMsg({ ok: false, text: 'Não foi possível editar o comentário.' });
     }
@@ -516,9 +435,6 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
       return;
     }
     try {
-      await authFetch(`./api/publications/comments/${commentId}`, { method: 'DELETE' }).catch(
-        () => null,
-      );
       await deleteSupabaseComment(commentId);
       deleteLocalFallbackComment(entityType, entityId, commentId);
 
@@ -530,7 +446,7 @@ export const PublicationFeedbackPanel: React.FC<PublicationFeedbackPanelProps> =
       setSummary(updatedSummary);
       await onEngagementUpdated?.(updatedSummary);
     } catch {
-      // Ignore error
+      setFeedbackMsg({ ok: false, text: 'Não foi possível eliminar o comentário.' });
     }
   };
 

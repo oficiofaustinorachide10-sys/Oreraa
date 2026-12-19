@@ -814,53 +814,10 @@ export function getLocalFallbackEngagement(
 }
 
 export function subscribeExpressRealtime(
-  onUpdate: (event: { topic?: string; entityType?: string; entityId?: number }) => void,
+  _onUpdate: (event: { topic?: string; entityType?: string; entityId?: number }) => void,
 ): () => void {
-  if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
-    return () => {};
-  }
-  let closed = false;
-  let source: EventSource | null = null;
-  let reconnectTimer: number | null = null;
-
-  const connect = () => {
-    if (closed) return;
-    try {
-      source = new EventSource('./api/realtime/stream');
-      source.addEventListener('orera-update', (ev) => {
-        try {
-          const parsed = JSON.parse((ev as MessageEvent).data) as {
-            topic?: string;
-            entityType?: string;
-            entityId?: number;
-          };
-          onUpdate(parsed);
-        } catch {
-          onUpdate({});
-        }
-      });
-      source.onerror = () => {
-        source?.close();
-        source = null;
-        if (!closed && reconnectTimer === null) {
-          reconnectTimer = window.setTimeout(() => {
-            reconnectTimer = null;
-            connect();
-          }, 5000);
-        }
-      };
-    } catch {
-      // Static environment without SSE endpoint
-    }
-  };
-
-  connect();
-
-  return () => {
-    closed = true;
-    if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-    source?.close();
-  };
+  // Deprecated: all real-time updates now use Supabase Realtime channels directly.
+  return () => {};
 }
 
 export function toggleLocalFallbackStarLike(

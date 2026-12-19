@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   Award,
   BookOpen,
@@ -40,7 +41,6 @@ import { SafeImage } from './SafeImage';
 import { ShareMenu } from './ShareMenu';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { resolveAssetUrl } from '../lib/assets';
-import { authFetch } from '../lib/authClient';
 import {
   incrementLocalFallbackView,
   incrementSupabaseView,
@@ -49,8 +49,12 @@ import {
 import {
   buildExceptionDiagnostic,
   formatDiagnosticText,
-  parseApiErrorResponse,
 } from '../lib/supabaseMedia';
+import {
+  deleteUniversalEntitySupabase,
+  registerForEventSupabase,
+  submitContactMessageSupabase,
+} from '../lib/supabaseService';
 import type { PublicPage } from './Header';
 import type {
   EventItem,
@@ -74,6 +78,7 @@ interface PublicPortalProps {
   } | null;
   onClearDeepLink?: () => void;
   onNavigate: (page: PublicPage) => void;
+  onBack?: () => void;
   onOpenSOS: () => void;
   onOpenAuth: () => void;
   onOpenProfile: () => void;
@@ -112,6 +117,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
   deepLinkTarget,
   onClearDeepLink,
   onNavigate,
+  onBack,
   onOpenSOS,
   onOpenAuth,
   onOpenProfile,
@@ -182,32 +188,31 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     if (!deleteTarget || !isSuperAdmin) return;
     setDeleteLoading(true);
     setDeleteError(null);
-    const endpoint = `./api/admin/publications/${deleteTarget.entityType}/${deleteTarget.id}`;
     try {
-      const res = await authFetch(endpoint, { method: 'DELETE' });
+      const res = await deleteUniversalEntitySupabase(
+        deleteTarget.entityType,
+        deleteTarget.id,
+      );
       if (res.ok) {
         setDeleteTarget(null);
         setDeleteError(null);
         await onRefreshPublic();
-        setPortalNotice('Publicação eliminada com sucesso pelo Superadministrador.');
+        setPortalNotice('Publicação eliminada com sucesso no Supabase.');
         window.setTimeout(() => setPortalNotice(null), 4000);
       } else {
-        const diag = await parseApiErrorResponse(
-          res,
-          endpoint,
-          `Eliminar ${deleteTarget.entityType}`,
-          'Não foi possível eliminar esta publicação.',
-        );
-        setDeleteError(formatDiagnosticText(diag));
-        setPortalNotice(`${diag.message} (HTTP ${diag.httpStatus ?? '?'}${diag.code ? ` · ${diag.code}` : ''})`);
+        const text = res.diagnostic
+          ? formatDiagnosticText(res.diagnostic)
+          : res.error || 'Não foi possível eliminar esta publicação.';
+        setDeleteError(text);
+        setPortalNotice(res.error || 'Não foi possível eliminar esta publicação.');
         window.setTimeout(() => setPortalNotice(null), 6000);
       }
     } catch (err) {
       const diag = buildExceptionDiagnostic(
         err,
-        endpoint,
+        `Supabase DELETE ${deleteTarget.entityType}`,
         `Eliminar ${deleteTarget.entityType}`,
-        'Erro de ligação ao eliminar a publicação.',
+        'Erro de ligação ao eliminar a publicação no Supabase.',
       );
       setDeleteError(formatDiagnosticText(diag));
       setPortalNotice(diag.message);
@@ -218,31 +223,6 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
   };
 
   const handleFeedAppDownload = async () => {
-    try {
-      const res = await fetch('./api/app/distribution-info');
-      const ct = res.headers.get('content-type') || '';
-      if (res.ok && ct.includes('application/json')) {
-        const info = (await res.json()) as {
-          version?: string;
-          hasSignedApk?: boolean;
-          apkUrl?: string | null;
-        };
-        const isAndroid =
-          typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
-        if (isAndroid && info.hasSignedApk && info.apkUrl) {
-          const link = document.createElement('a');
-          link.href = info.apkUrl;
-          link.download = `ORERA-v${info.version || '2.0.0'}.apk`;
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-          return;
-        }
-      }
-    } catch {
-      // Static deploy fallback
-    }
-
     if (isInstallable) {
       setAppInstalling(true);
       try {
@@ -473,27 +453,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
       if (viewedInSessionRef.current.has(key)) return;
       viewedInSessionRef.current.add(key);
 
-      let nextViews: number | null = null;
-
-      try {
-        const res = await fetch(`./api/publications/${entityType}/${entityId}/view`, {
-          method: 'POST',
-        });
-        const ct = res.headers.get('content-type') || '';
-        if (res.ok && ct.includes('application/json')) {
-          const json = (await res.json()) as { viewsCount?: number };
-          if (typeof json.viewsCount === 'number') {
-            nextViews = json.viewsCount;
-          }
-        }
-      } catch {
-        // Static deployment omits Express API
-      }
-
-      const sbViews = await incrementSupabaseView(entityType, entityId);
-      if (typeof sbViews === 'number') {
-        nextViews = Math.max(nextViews ?? 0, sbViews);
-      }
+      let nextViews: number | null = await incrementSupabaseView(entityType, entityId);
 
       if (nextViews === null) {
         nextViews = incrementLocalFallbackView(entityType, entityId);
@@ -660,24 +620,27 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     setRegLoading(true);
     setRegStatus(null);
     try {
-      const res = await fetch(`./api/events/${registeringEvent.id}/register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          participantName: regName,
-          participantEmail: regEmail,
-          participantPhone: regPhone,
-        }),
+      const res = await registerForEventSupabase(registeringEvent.id, {
+        participantName: regName,
+        participantEmail: regEmail,
+        participantPhone: regPhone,
       });
-      const json = await res.json();
       if (!res.ok) {
-        setRegStatus({ ok: false, text: json.error || 'Não foi possível concluir a inscrição.' });
+        setRegStatus({
+          ok: false,
+          text: res.diagnostic
+            ? formatDiagnosticText(res.diagnostic)
+            : res.error || 'Não foi possível concluir a inscrição.',
+        });
       } else {
-        setRegStatus({ ok: true, text: json.message });
+        setRegStatus({ ok: true, text: 'Inscrição confirmada com sucesso no evento!' });
         await onRefreshPublic();
       }
-    } catch {
-      setRegStatus({ ok: false, text: 'Erro de comunicação ao inscrever-se.' });
+    } catch (err) {
+      setRegStatus({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Erro de comunicação ao inscrever-se.',
+      });
     } finally {
       setRegLoading(false);
     }
@@ -688,30 +651,38 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
     setContactLoading(true);
     setContactFeedback(null);
     try {
-      const res = await fetch('./api/contact', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: contactName,
-          email: contactEmail,
-          phone: contactPhone,
-          subject: contactSubject,
-          message: contactMessage,
-        }),
+      const composedMessage = contactPhone.trim()
+        ? `${contactMessage.trim()}\n\nTelefone: ${contactPhone.trim()}`
+        : contactMessage.trim();
+      const res = await submitContactMessageSupabase({
+        name: contactName,
+        email: contactEmail,
+        subject: contactSubject,
+        message: composedMessage,
       });
-      const json = await res.json();
       if (!res.ok) {
-        setContactFeedback({ ok: false, text: json.error || 'Erro ao enviar mensagem.' });
+        setContactFeedback({
+          ok: false,
+          text: res.diagnostic
+            ? formatDiagnosticText(res.diagnostic)
+            : res.error || 'Erro ao enviar mensagem.',
+        });
       } else {
-        setContactFeedback({ ok: true, text: json.message });
+        setContactFeedback({
+          ok: true,
+          text: 'Mensagem enviada com sucesso! A equipa ORERA entrará em contacto brevemente.',
+        });
         setContactName('');
         setContactEmail('');
         setContactPhone('');
         setContactSubject('');
         setContactMessage('');
       }
-    } catch {
-      setContactFeedback({ ok: false, text: 'Falha de ligação ao servidor.' });
+    } catch (err) {
+      setContactFeedback({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Falha de ligação ao Supabase.',
+      });
     } finally {
       setContactLoading(false);
     }
@@ -737,8 +708,58 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
         </div>
       )}
 
+      {activePage !== 'home' && (
+        <div className="border-b border-purple-100 bg-white">
+          <div className="mx-auto flex max-w-[1380px] flex-wrap items-center gap-3 px-4 py-3.5 sm:px-6 lg:px-8">
+            <button
+              type="button"
+              onClick={() => {
+                if (onBack) {
+                  onBack();
+                } else {
+                  onNavigate('home');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }
+              }}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-purple-200 bg-white px-4 py-2 text-xs font-semibold text-[#4C1D95] hover:bg-purple-50 transition-colors whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              <span>Voltar</span>
+            </button>
+            <nav aria-label="Caminho de navegação" className="flex items-center gap-2 text-xs text-stone-500">
+              <button
+                type="button"
+                onClick={() => {
+                  onNavigate('home');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className="hover:text-[#4C1D95] hover:underline"
+              >
+                Página Inicial
+              </button>
+              <span aria-hidden="true">/</span>
+              <span className="font-semibold text-[#2E1065]">
+                {(
+                  {
+                    about: 'Sobre Nós',
+                    projects: 'Projectos',
+                    news: 'Notícias',
+                    events: 'Eventos',
+                    gallery: 'Galeria',
+                    companies: 'Empresas Apoiantes',
+                    entities: 'Entidades Responsáveis',
+                    support: 'Apoiar a ORERA',
+                    contact: 'Contactos',
+                  } as Record<string, string>
+                )[activePage] || activePage}
+              </span>
+            </nav>
+          </div>
+        </div>
+      )}
+
       {/* ===================================================================== */}
-      {/* HOME PAGE — FAITHFUL REPRODUCTION OF REFERENCE DESIGN                 */}
+      {/* HOME PAGE                                                             */}
       {/* ===================================================================== */}
       {activePage === 'home' && (
         <div>
@@ -932,7 +953,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
               </div>
             )}
 
-            {/* Organic White Wave Transition into QUEM SOMOS */}
+            {/* Organic White Wave Transition into PUBLICAÇÕES */}
             <div
               className="pointer-events-none absolute bottom-0 left-0 right-0 z-10 overflow-hidden leading-none"
               aria-hidden="true"
@@ -950,252 +971,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
             </div>
           </section>
 
-          {/* 2. SECÇÃO QUEM SOMOS (EXACT 3-ZONE REFERENCE COMPOSITION) */}
-          <section className="relative overflow-hidden bg-white py-10 sm:py-14">
-            {/* Sweeping Purple Curve Accent on Right Edge (Matches Reference) */}
-            <svg
-              viewBox="0 0 320 420"
-              preserveAspectRatio="none"
-              className="pointer-events-none absolute right-0 top-0 hidden lg:block h-full w-44"
-              aria-hidden="true"
-            >
-              <path
-                d="M320,0 C250,115 245,250 105,360 C65,392 25,410 0,420 L320,420 Z"
-                fill="url(#quemSomosRightCurve)"
-              />
-              <defs>
-                <linearGradient id="quemSomosRightCurve" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor="#6D28D9" stopOpacity="0.88" />
-                  <stop offset="100%" stopColor="#3B0764" stopOpacity="0.96" />
-                </linearGradient>
-              </defs>
-            </svg>
-
-            <div className="relative z-10 mx-auto max-w-[1380px] px-4 sm:px-6 lg:px-8">
-              <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-12 lg:gap-7">
-                {/* Left: Title + Copy + Saber Mais */}
-                <div className="lg:col-span-4">
-                  <div className="flex items-center gap-3">
-                    <span className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#5B21B6]">
-                      QUEM SOMOS
-                    </span>
-                    <span
-                      className="h-[1.5px] flex-1 max-w-[140px] bg-gradient-to-r from-[#7C3AED]/60 to-transparent"
-                      aria-hidden="true"
-                    />
-                  </div>
-
-                  <h2 className="mt-2.5 font-serif text-3xl sm:text-[2.1rem] font-bold leading-[1.12] text-[#1E103C]">
-                    Uma associação comprometida com o futuro das raparigas.
-                  </h2>
-
-                  <p className="mt-3.5 text-sm leading-relaxed text-stone-600">
-                    A ORERA é uma rede que inspira, apoia e mobiliza raparigas e jovens mulheres
-                    para uma sociedade mais justa, igualitária e inclusiva.
-                  </p>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onNavigate('about');
-                      window.scrollTo({ top: 0, behavior: 'smooth' });
-                    }}
-                    className="mt-5 inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-[#5B21B6] to-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white shadow-sm hover:from-[#4C1D95] hover:to-[#3B0764] transition-all"
-                  >
-                    <span>Saber Mais</span>
-                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-
-                {/* Center: Organic Tilted Interactive Photo Card */}
-                <div className="lg:col-span-3 flex justify-center">
-                  <div className="relative w-full max-w-[300px] overflow-hidden rounded-[24px] border-4 border-white bg-purple-50 shadow-[0_18px_40px_-14px_rgba(76,29,149,0.28)] ring-1 ring-purple-200/70 -rotate-1 hover:rotate-0 transition-transform duration-300 aspect-[4/3]">
-                    <InteractivePhoto
-                      src="/src/assets/images/project_education_girls_1797338954458.jpg"
-                      alt="Raparigas em actividade educativa e comunitária da ORERA"
-                      caption="Actividades educativas e comunitárias da ORERA"
-                      onOpenLightbox={setLightboxImage}
-                    />
-                  </div>
-                </div>
-
-                {/* Right: 3 Cards (Missão, Visão, Valores) */}
-                <div className="lg:col-span-5">
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                    <div className="rounded-2xl border border-purple-100 bg-white/95 p-4 shadow-[0_8px_24px_-12px_rgba(76,29,149,0.18)]">
-                      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-purple-100/80 text-[#5B21B6]">
-                        <Target className="h-5 w-5" aria-hidden="true" />
-                      </div>
-                      <h3 className="mt-3 font-sans text-base font-bold text-[#2E1065]">Missão</h3>
-                      <p className="mt-1.5 text-xs leading-relaxed text-stone-600">
-                        Promover a igualdade, a educação e a participação das raparigas.
-                      </p>
-                    </div>
-
-                    <div className="rounded-2xl border border-purple-100 bg-white/95 p-4 shadow-[0_8px_24px_-12px_rgba(76,29,149,0.18)]">
-                      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-purple-100/80 text-[#5B21B6]">
-                        <Eye className="h-5 w-5" aria-hidden="true" />
-                      </div>
-                      <h3 className="mt-3 font-sans text-base font-bold text-[#2E1065]">Visão</h3>
-                      <p className="mt-1.5 text-xs leading-relaxed text-stone-600">
-                        Uma sociedade onde todas as raparigas tenham oportunidades.
-                      </p>
-                    </div>
-
-                    <div className="rounded-2xl border border-purple-100 bg-white/95 p-4 shadow-[0_8px_24px_-12px_rgba(76,29,149,0.18)]">
-                      <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-purple-100/80 text-[#5B21B6]">
-                        <Gem className="h-5 w-5" aria-hidden="true" />
-                      </div>
-                      <h3 className="mt-3 font-sans text-base font-bold text-[#2E1065]">Valores</h3>
-                      <p className="mt-1.5 text-xs leading-relaxed text-stone-600">
-                        Igualdade, Solidariedade, Respeito e Liderança.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* 3. AS NOSSAS ÁREAS DE INTERVENÇÃO + FAÇA PARTE DA TRANSFORMAÇÃO */}
-          <section className="relative overflow-hidden bg-gradient-to-b from-white via-[#FAF7FF] to-white pb-14 pt-4">
-            <div className="mx-auto max-w-[1380px] px-4 sm:px-6 lg:px-8">
-              <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-12">
-                {/* Left 5 Intervention Area Cards */}
-                <div className="lg:col-span-8 flex flex-col justify-center">
-                  <div className="flex items-center justify-center gap-4">
-                    <span
-                      className="hidden sm:block h-[1.5px] flex-1 bg-gradient-to-r from-transparent to-[#7C3AED]/50"
-                      aria-hidden="true"
-                    />
-                    <h2 className="font-serif text-2xl sm:text-[1.7rem] font-bold text-[#2E1065] text-center">
-                      As Nossas Áreas de Intervenção
-                    </h2>
-                    <span
-                      className="hidden sm:block h-[1.5px] flex-1 bg-gradient-to-l from-transparent to-[#7C3AED]/50"
-                      aria-hidden="true"
-                    />
-                  </div>
-
-                  <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-                    {[
-                      {
-                        label: 'Educação e Liderança',
-                        icon: <BookOpen className="h-5 w-5" aria-hidden="true" />,
-                        target: 'projects' as PublicPage,
-                      },
-                      {
-                        label: 'Saúde e Bem-Estar',
-                        icon: <Heart className="h-5 w-5" aria-hidden="true" />,
-                        target: 'projects' as PublicPage,
-                      },
-                      {
-                        label: 'Participação Comunitária',
-                        icon: <Users className="h-5 w-5" aria-hidden="true" />,
-                        target: 'events' as PublicPage,
-                      },
-                      {
-                        label: 'Direitos e Cidadania',
-                        icon: <Scale className="h-5 w-5" aria-hidden="true" />,
-                        target: 'projects' as PublicPage,
-                      },
-                      {
-                        label: 'Apoiar a ORERA',
-                        icon: <HeartHandshake className="h-5 w-5" aria-hidden="true" />,
-                        target: 'support' as PublicPage,
-                      },
-                    ].map((area) => (
-                      <button
-                        key={area.label}
-                        type="button"
-                        onClick={() => {
-                          onNavigate(area.target);
-                          window.scrollTo({ top: 0, behavior: 'smooth' });
-                        }}
-                        className="group rounded-2xl border border-purple-200/80 bg-white px-3 py-5 text-center shadow-[0_8px_24px_-12px_rgba(91,33,182,0.16)] hover:border-[#7C3AED] hover:-translate-y-0.5 transition-all"
-                      >
-                        <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-purple-100/85 text-[#5B21B6] group-hover:bg-[#5B21B6] group-hover:text-white transition-colors">
-                          {area.icon}
-                        </div>
-                        <p className="mt-3 text-xs font-bold leading-snug text-[#2E1065]">
-                          {area.label}
-                        </p>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Right Purple Visual Card: Faça parte da transformação */}
-                <div className="lg:col-span-4">
-                  <div className="relative flex h-full min-h-[205px] items-center overflow-hidden rounded-[26px] shadow-[0_18px_42px_-12px_rgba(76,29,149,0.45)] p-6 sm:p-7">
-                    <SafeImage
-                      src="/src/assets/images/news_leadership_forum_1797338957356.jpg"
-                      alt="Mobilização comunitária da ORERA"
-                      className="absolute inset-0 h-full w-full object-cover object-center"
-                    />
-                    <div
-                      className="absolute inset-0 bg-gradient-to-r from-[#3B0764]/88 via-[#5B21B6]/82 to-[#6D28D9]/90"
-                      aria-hidden="true"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setLightboxImage({
-                          src: '/src/assets/images/news_leadership_forum_1797338957356.jpg',
-                          alt: 'Mobilização comunitária da ORERA',
-                        })
-                      }
-                      className="absolute left-3.5 top-3.5 z-10 inline-flex items-center gap-1 rounded-full bg-black/45 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-black/65 transition-colors cursor-zoom-in"
-                      title="Ampliar fotografia"
-                    >
-                      <ZoomIn className="h-3 w-3" aria-hidden="true" />
-                      <span>Ver foto</span>
-                    </button>
-                    <div
-                      className="pointer-events-none absolute -left-8 -bottom-10 h-44 w-44 rounded-full bg-purple-400/20 blur-xl"
-                      aria-hidden="true"
-                    />
-
-                    <div className="relative z-10 ml-auto max-w-[235px] text-left">
-                      <h3 className="font-serif text-[1.65rem] font-bold leading-[1.15] text-white">
-                        Faça parte da transformação.
-                      </h3>
-                      <button
-                        type="button"
-                        onClick={session ? onOpenProfile : onOpenAuth}
-                        className="mt-4 inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-xs font-bold text-[#4C1D95] shadow hover:bg-purple-50 transition-colors"
-                      >
-                        <span>{session ? 'Abrir Meu Perfil' : 'Juntar-me à ORERA'}</span>
-                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* 4. RESTANTES SECÇÕES INSTITUCIONAIS (MESMA LINGUAGEM VISUAL BRANCA & ROXA) */}
-          {data.announcements.length > 0 && (
-            <section className="border-y border-purple-100 bg-purple-50/50">
-              <div className="mx-auto max-w-[1380px] px-4 py-4 sm:px-6 lg:px-8">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm">
-                  <div className="flex items-center gap-2 text-[#2E1065]">
-                    <span className="font-bold text-[#5B21B6]">Comunicado:</span>
-                    <span>{data.announcements[0].title}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onOpenSOS}
-                    className="inline-flex items-center gap-1.5 text-xs font-bold text-red-700 hover:underline text-left whitespace-nowrap shrink-0"
-                  >
-                    <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-                    Abrir Canal de Socorro →
-                  </button>
-                </div>
-              </div>
-            </section>
-          )}
+          {/* 2. SECÇÃO PUBLICAÇÕES (IMEDIATAMENTE A SEGUIR AO BANNER PRINCIPAL) */}
 
           {/* INSTITUTIONAL FEED */}
           <section className="border-b border-purple-100 bg-white py-10 sm:py-14">
@@ -1684,7 +1460,29 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
             </div>
           </section>
 
-          {/* COMPACT CONFIDENTIAL SOS & COLLAPSIBLE QUICK CONTACT */}
+          {/* 3. COMUNICADO INSTITUCIONAL */}
+          {data.announcements.length > 0 && (
+            <section className="border-b border-purple-100 bg-purple-50/50">
+              <div className="mx-auto max-w-[1380px] px-4 py-4 sm:px-6 lg:px-8">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm">
+                  <div className="flex items-center gap-2 text-[#2E1065]">
+                    <span className="font-bold text-[#5B21B6]">Comunicado:</span>
+                    <span>{data.announcements[0].title}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenSOS}
+                    className="inline-flex items-center gap-1.5 text-xs font-bold text-red-700 hover:underline text-left whitespace-nowrap shrink-0"
+                  >
+                    <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+                    Abrir Canal de Socorro →
+                  </button>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* 4. COMPACT CONFIDENTIAL SOS & COLLAPSIBLE QUICK CONTACT */}
           <section className="bg-[#FAF7FF]/60 py-10">
             <div className="mx-auto max-w-[1380px] px-4 sm:px-6 lg:px-8 space-y-6">
               <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 rounded-2xl bg-gradient-to-br from-[#4C1D95] via-[#5B21B6] to-[#3B0764] p-6 text-white shadow-lg">
@@ -1808,6 +1606,215 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({
                   </div>
                 </div>
               )}
+            </div>
+          </section>
+
+          {/* 5. QUEM SOMOS — LAYOUT HORIZONTAL (INTRO + MISSÃO, VISÃO E VALORES LADO A LADO) */}
+          <section className="relative overflow-hidden border-t border-purple-100 bg-white py-12 sm:py-16">
+            <div className="mx-auto max-w-[1380px] px-4 sm:px-6 lg:px-8 space-y-10">
+              {/* Top horizontal row: Institutional summary + featured photo */}
+              <div className="grid grid-cols-1 items-center gap-8 md:grid-cols-12">
+                <div className="md:col-span-7 lg:col-span-8">
+                  <div className="flex items-center gap-3">
+                    <span className="text-xs font-extrabold uppercase tracking-[0.14em] text-[#5B21B6]">
+                      QUEM SOMOS
+                    </span>
+                    <span
+                      className="h-[1.5px] flex-1 max-w-[160px] bg-gradient-to-r from-[#7C3AED]/60 to-transparent"
+                      aria-hidden="true"
+                    />
+                  </div>
+
+                  <h2 className="mt-3 font-serif text-3xl sm:text-[2.2rem] font-bold leading-[1.12] text-[#1E103C] max-w-2xl">
+                    Uma associação comprometida com o futuro das raparigas.
+                  </h2>
+
+                  <p className="mt-3.5 max-w-2xl text-sm sm:text-base leading-relaxed text-stone-600">
+                    A ORERA é uma rede que inspira, apoia e mobiliza raparigas e jovens mulheres
+                    para uma sociedade mais justa, igualitária e inclusiva.
+                  </p>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onNavigate('about');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="mt-6 inline-flex min-h-[42px] items-center gap-2 rounded-full bg-gradient-to-r from-[#5B21B6] to-[#4C1D95] px-6 py-2.5 text-xs font-semibold text-white shadow-sm hover:from-[#4C1D95] hover:to-[#3B0764] transition-all"
+                  >
+                    <span>Saber Mais</span>
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <div className="md:col-span-5 lg:col-span-4">
+                  <div className="relative mx-auto w-full max-w-[420px] overflow-hidden rounded-[24px] border border-purple-200/80 bg-purple-50 shadow-[0_18px_40px_-14px_rgba(76,29,149,0.22)] aspect-[16/10]">
+                    <InteractivePhoto
+                      src="/src/assets/images/project_education_girls_1797338954458.jpg"
+                      alt="Raparigas em actividade educativa e comunitária da ORERA"
+                      caption="Actividades educativas e comunitárias da ORERA"
+                      onOpenLightbox={setLightboxImage}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Horizontal 3-column grid: Missão, Visão e Valores side by side */}
+              <div className="grid grid-cols-1 gap-5 md:grid-cols-3 items-stretch">
+                <div className="flex flex-col rounded-2xl border border-purple-100 bg-[#FAF7FF]/60 p-6 transition-colors hover:border-purple-300">
+                  <div className="flex items-center gap-3.5">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-purple-100/90 text-[#5B21B6]">
+                      <Target className="h-5 w-5" aria-hidden="true" />
+                    </div>
+                    <h3 className="font-serif text-xl font-bold text-[#2E1065]">Missão</h3>
+                  </div>
+                  <p className="mt-3.5 text-sm leading-relaxed text-stone-600">
+                    Promover a igualdade, a educação e a participação das raparigas.
+                  </p>
+                </div>
+
+                <div className="flex flex-col rounded-2xl border border-purple-100 bg-[#FAF7FF]/60 p-6 transition-colors hover:border-purple-300">
+                  <div className="flex items-center gap-3.5">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-purple-100/90 text-[#5B21B6]">
+                      <Eye className="h-5 w-5" aria-hidden="true" />
+                    </div>
+                    <h3 className="font-serif text-xl font-bold text-[#2E1065]">Visão</h3>
+                  </div>
+                  <p className="mt-3.5 text-sm leading-relaxed text-stone-600">
+                    Uma sociedade onde todas as raparigas tenham oportunidades.
+                  </p>
+                </div>
+
+                <div className="flex flex-col rounded-2xl border border-purple-100 bg-[#FAF7FF]/60 p-6 transition-colors hover:border-purple-300">
+                  <div className="flex items-center gap-3.5">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-purple-100/90 text-[#5B21B6]">
+                      <Gem className="h-5 w-5" aria-hidden="true" />
+                    </div>
+                    <h3 className="font-serif text-xl font-bold text-[#2E1065]">Valores</h3>
+                  </div>
+                  <p className="mt-3.5 text-sm leading-relaxed text-stone-600">
+                    Igualdade, Solidariedade, Respeito e Liderança.
+                  </p>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* 6. AS NOSSAS ÁREAS DE INTERVENÇÃO + FAÇA PARTE DA TRANSFORMAÇÃO (POSIÇÃO FINAL) */}
+          <section className="relative overflow-hidden border-t border-purple-100 bg-gradient-to-b from-[#FAF7FF]/70 via-white to-[#FAF7FF]/60 py-12 sm:py-16">
+            <div className="mx-auto max-w-[1380px] px-4 sm:px-6 lg:px-8">
+              <div className="grid grid-cols-1 items-stretch gap-6 lg:grid-cols-12">
+                {/* Left 5 Intervention Area Cards */}
+                <div className="lg:col-span-8 flex flex-col justify-center">
+                  <div className="flex items-center justify-center gap-4">
+                    <span
+                      className="hidden sm:block h-[1.5px] flex-1 bg-gradient-to-r from-transparent to-[#7C3AED]/50"
+                      aria-hidden="true"
+                    />
+                    <h2 className="font-serif text-2xl sm:text-[1.75rem] font-bold text-[#2E1065] text-center">
+                      As Nossas Áreas de Intervenção
+                    </h2>
+                    <span
+                      className="hidden sm:block h-[1.5px] flex-1 bg-gradient-to-l from-transparent to-[#7C3AED]/50"
+                      aria-hidden="true"
+                    />
+                  </div>
+
+                  <div className="mt-7 grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-5">
+                    {[
+                      {
+                        label: 'Educação e Liderança',
+                        icon: <BookOpen className="h-5 w-5" aria-hidden="true" />,
+                        target: 'projects' as PublicPage,
+                      },
+                      {
+                        label: 'Saúde e Bem-Estar',
+                        icon: <Heart className="h-5 w-5" aria-hidden="true" />,
+                        target: 'projects' as PublicPage,
+                      },
+                      {
+                        label: 'Participação Comunitária',
+                        icon: <Users className="h-5 w-5" aria-hidden="true" />,
+                        target: 'events' as PublicPage,
+                      },
+                      {
+                        label: 'Direitos e Cidadania',
+                        icon: <Scale className="h-5 w-5" aria-hidden="true" />,
+                        target: 'projects' as PublicPage,
+                      },
+                      {
+                        label: 'Apoiar a ORERA',
+                        icon: <HeartHandshake className="h-5 w-5" aria-hidden="true" />,
+                        target: 'support' as PublicPage,
+                      },
+                    ].map((area) => (
+                      <button
+                        key={area.label}
+                        type="button"
+                        onClick={() => {
+                          onNavigate(area.target);
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        className="group rounded-2xl border border-purple-200/80 bg-white px-3 py-5 text-center shadow-[0_8px_24px_-12px_rgba(91,33,182,0.14)] hover:border-[#7C3AED] hover:-translate-y-0.5 transition-all"
+                      >
+                        <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-purple-100/85 text-[#5B21B6] group-hover:bg-[#5B21B6] group-hover:text-white transition-colors">
+                          {area.icon}
+                        </div>
+                        <p className="mt-3 text-xs font-bold leading-snug text-[#2E1065]">
+                          {area.label}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Right Purple Visual Card: Faça parte da transformação */}
+                <div className="lg:col-span-4">
+                  <div className="relative flex h-full min-h-[210px] items-center overflow-hidden rounded-[26px] shadow-[0_18px_42px_-12px_rgba(76,29,149,0.45)] p-6 sm:p-7">
+                    <SafeImage
+                      src="/src/assets/images/news_leadership_forum_1797338957356.jpg"
+                      alt="Mobilização comunitária da ORERA"
+                      className="absolute inset-0 h-full w-full object-cover object-center"
+                    />
+                    <div
+                      className="absolute inset-0 bg-gradient-to-r from-[#3B0764]/88 via-[#5B21B6]/82 to-[#6D28D9]/90"
+                      aria-hidden="true"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLightboxImage({
+                          src: '/src/assets/images/news_leadership_forum_1797338957356.jpg',
+                          alt: 'Mobilização comunitária da ORERA',
+                        })
+                      }
+                      className="absolute left-3.5 top-3.5 z-10 inline-flex items-center gap-1 rounded-full bg-black/45 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-black/65 transition-colors cursor-zoom-in"
+                      title="Ampliar fotografia"
+                    >
+                      <ZoomIn className="h-3 w-3" aria-hidden="true" />
+                      <span>Ver foto</span>
+                    </button>
+                    <div
+                      className="pointer-events-none absolute -left-8 -bottom-10 h-44 w-44 rounded-full bg-purple-400/20 blur-xl"
+                      aria-hidden="true"
+                    />
+
+                    <div className="relative z-10 ml-auto max-w-[235px] text-left">
+                      <h3 className="font-serif text-[1.65rem] font-bold leading-[1.15] text-white">
+                        Faça parte da transformação.
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={session ? onOpenProfile : onOpenAuth}
+                        className="mt-4 inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-xs font-bold text-[#4C1D95] shadow hover:bg-purple-50 transition-colors"
+                      >
+                        <span>{session ? 'Abrir Meu Perfil' : 'Juntar-me à ORERA'}</span>
+                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           </section>
         </div>

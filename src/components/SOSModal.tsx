@@ -8,6 +8,8 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
+import { formatDiagnosticText } from '../lib/supabaseMedia';
+import { lookupSosStatusSupabase, submitSosRequestSupabase } from '../lib/supabaseService';
 
 interface SOSModalProps {
   isOpen: boolean;
@@ -46,25 +48,24 @@ export const SOSModal: React.FC<SOSModalProps> = ({ isOpen, onClose }) => {
     setSubmitting(true);
 
     try {
-      const res = await fetch('/api/sos', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          phone,
-          violenceType,
-          urgency,
-          description,
-          reporterName,
-          location,
-        }),
+      const res = await submitSosRequestSupabase({
+        phone,
+        violenceType,
+        urgency,
+        description,
+        reporterName,
+        location,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setErrorMsg(data.error || 'Não foi possível enviar o pedido. Tente novamente.');
+      if (!res.ok || !res.data) {
+        setErrorMsg(
+          res.diagnostic
+            ? formatDiagnosticText(res.diagnostic)
+            : res.error || 'Não foi possível enviar o pedido. Tente novamente.',
+        );
       } else {
         setSuccessRef({
-          referenceCode: data.referenceCode,
-          message: data.message,
+          referenceCode: res.data.referenceCode,
+          message: res.data.message,
         });
         setPhone('');
         setDescription('');
@@ -72,7 +73,7 @@ export const SOSModal: React.FC<SOSModalProps> = ({ isOpen, onClose }) => {
         setLocation('');
       }
     } catch {
-      setErrorMsg('Falha de ligação. Verifique a sua internet e tente novamente.');
+      setErrorMsg('Falha de ligação ao Supabase. Verifique a sua internet e tente novamente.');
     } finally {
       setSubmitting(false);
     }
@@ -85,17 +86,18 @@ export const SOSModal: React.FC<SOSModalProps> = ({ isOpen, onClose }) => {
     if (!lookupCode.trim()) return;
     setLookupLoading(true);
     try {
-      const res = await fetch(
-        `/api/sos/status/${encodeURIComponent(lookupCode.trim().toUpperCase())}`,
-      );
-      const data = await res.json();
-      if (!res.ok) {
-        setLookupError(data.error || 'Código não encontrado.');
+      const res = await lookupSosStatusSupabase(lookupCode);
+      if (!res.ok || !res.data) {
+        setLookupError(
+          res.diagnostic
+            ? formatDiagnosticText(res.diagnostic)
+            : res.error || 'Código não encontrado.',
+        );
       } else {
-        setLookupResult(data);
+        setLookupResult(res.data);
       }
     } catch {
-      setLookupError('Erro ao consultar o estado do pedido.');
+      setLookupError('Erro ao consultar o estado do pedido no Supabase.');
     } finally {
       setLookupLoading(false);
     }
