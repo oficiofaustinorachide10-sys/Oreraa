@@ -462,17 +462,21 @@ function mapNewsRow(row: Record<string, unknown>, engagement?: PublicationSummar
 
 function mapPublicationRowToNews(row: Record<string, unknown>, engagement?: PublicationSummary): NewsItem {
   const createdAt = row.created_at ? String(row.created_at) : new Date().toISOString();
-  const content = String(row.content ?? '');
-  const title = String(row.title ?? '') || (content ? content.slice(0, 100) : 'Publicação ORERA');
-  const mode = String(row.mode ?? 'text_photo');
+  const content = String(row.content ?? '').trim();
+  const imageUrl = row.image_url ? String(row.image_url).trim() : '';
+  const inferredMode = imageUrl && !content ? 'photo' : imageUrl ? 'text_photo' : 'text';
+  const mode = String(row.mode ?? inferredMode);
+  const title =
+    String(row.title ?? '').trim() ||
+    (content ? content.slice(0, 100) : imageUrl ? 'Fotografia ORERA' : 'Publicação ORERA');
   return {
     id: Number(row.id),
     title,
     slug: `pub-${Number(row.id)}`,
     category: mode === 'photo' ? 'Fotografia' : String(row.category ?? 'Comunidade'),
-    excerpt: mode === 'photo' ? '' : content.slice(0, 220),
-    content: mode === 'photo' ? '' : content,
-    coverImage: row.image_url ? String(row.image_url) : null,
+    excerpt: mode === 'photo' && !content ? '' : content.slice(0, 220),
+    content: mode === 'photo' && !content ? '' : content,
+    coverImage: imageUrl || null,
     authorName: String(row.author_name ?? 'ORERA'),
     publishedAt: createdAt.slice(0, 10),
     status: 'Publicado',
@@ -517,13 +521,20 @@ function mapGalleryRow(row: Record<string, unknown>): GalleryItem {
 }
 
 function mapBannerRowToHeroSlide(row: Record<string, unknown>): HeroSlideItem {
+  const image = String(row.image_url ?? '');
+  const activeFlag =
+    row.active !== undefined
+      ? row.active !== false
+      : row.is_active !== undefined
+        ? row.is_active !== false
+        : true;
   return {
     id: Number(row.id),
-    image: String(row.image_url ?? ''),
+    image,
     alt: String(row.title ?? 'Banner ORERA'),
     caption: String(row.caption ?? ''),
-    mediaType: String(row.mode ?? (row.image_url ? 'text_photo' : 'text')),
-    isActive: row.is_active !== false,
+    mediaType: String(row.mode ?? (image ? 'text_photo' : 'text')),
+    isActive: activeFlag,
     storagePath: String(row.storage_path ?? ''),
     createdAt: row.created_at ? String(row.created_at) : undefined,
   };
@@ -682,7 +693,6 @@ export async function loadPublicBootstrapFromSupabase(
     sb
       .from('publications')
       .select('*')
-      .eq('status', 'publicado')
       .order('created_at', { ascending: false })
       .limit(60),
     sb.from('events').select('*').order('created_at', { ascending: false }).limit(60),
@@ -691,7 +701,6 @@ export async function loadPublicBootstrapFromSupabase(
     sb
       .from('banners')
       .select('*')
-      .eq('is_active', true)
       .order('display_order', { ascending: true })
       .order('id', { ascending: true }),
     sb.from('documents').select('*').eq('visibility', 'publico').order('created_at', { ascending: false }),
@@ -740,7 +749,9 @@ export async function loadPublicBootstrapFromSupabase(
       : [];
   const newsFromPublications =
     !publicationsRes.error && publicationsRes.data
-      ? (publicationsRes.data as Record<string, unknown>[]).map((r) => mapPublicationRowToNews(r))
+      ? (publicationsRes.data as Record<string, unknown>[])
+          .filter((r) => !r.status || String(r.status) === 'publicado')
+          .map((r) => mapPublicationRowToNews(r))
       : [];
 
   let combinedNews: NewsItem[];
@@ -772,9 +783,16 @@ export async function loadPublicBootstrapFromSupabase(
           .map((r) => mapGalleryRow(r))
       : fallback.gallery;
 
+  const activeBanners =
+    !bannersRes.error && bannersRes.data
+      ? (bannersRes.data as Record<string, unknown>[]).filter(
+          (r) => (r.active !== undefined ? r.active !== false : r.is_active !== false),
+        )
+      : [];
+
   const heroSlides =
-    !bannersRes.error && bannersRes.data && bannersRes.data.length > 0
-      ? (bannersRes.data as Record<string, unknown>[]).map((r) => mapBannerRowToHeroSlide(r))
+    activeBanners.length > 0
+      ? activeBanners.map((r) => mapBannerRowToHeroSlide(r))
       : fallback.heroSlides;
 
   const documents =
@@ -2340,9 +2358,8 @@ export async function deleteUniversalEntitySupabase(
 
   let storagePathToRemove: string | null = null;
   if (table === 'banners' || table === 'publications') {
-    const { data: row } = await sb.from(table).select('storage_path, image_url').eq('id', id).maybeSingle();
-    storagePathToRemove =
-      (row?.storage_path as string | null) || extractStoragePathFromPublicUrl(row?.image_url as string | null);
+    const { data: row } = await sb.from(table).select('image_url').eq('id', id).maybeSingle();
+    storagePathToRemove = extractStoragePathFromPublicUrl(row?.image_url as string | null);
   } else if (table === 'news') {
     const { data: row } = await sb.from('news').select('cover_image').eq('id', id).maybeSingle();
     storagePathToRemove = extractStoragePathFromPublicUrl(row?.cover_image as string | null);

@@ -1100,20 +1100,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     setErrorMsg(null);
     setPubFeedback(null);
 
-    if (pubMode === 'text' && !pubText.trim() && !pubTitle.trim()) {
-      const msg = 'Escreva o texto da publicação antes de confirmar.';
-      setDetailedError(msg);
-      setPubFeedback({ kind: 'error', text: msg });
-      return;
-    }
-    if (pubMode === 'photo' && !pubImageData) {
-      const msg = 'Seleccione uma fotografia da galeria do dispositivo para publicar.';
-      setDetailedError(msg);
-      setPubFeedback({ kind: 'error', text: msg });
-      return;
-    }
-    if (pubMode === 'text_photo' && (!pubImageData || (!pubText.trim() && !pubTitle.trim()))) {
-      const msg = 'Escreva um texto e seleccione uma fotografia da galeria.';
+    const hasPubPhoto = pubMode !== 'text' && Boolean(pubImageData);
+    const hasPubText = Boolean(pubText.trim() || pubTitle.trim());
+
+    if (!hasPubPhoto && !hasPubText) {
+      const msg = 'Escreva um texto ou seleccione uma fotografia para publicar.';
       setDetailedError(msg);
       setPubFeedback({ kind: 'error', text: msg });
       return;
@@ -1126,14 +1117,16 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       return;
     }
 
+    const effectivePubMode: 'text' | 'photo' | 'text_photo' =
+      hasPubPhoto && hasPubText ? 'text_photo' : hasPubPhoto ? 'photo' : 'text';
+
     setPubSubmitting(true);
     try {
-      const imageOutcome =
-        pubMode === 'text'
-          ? { url: '', storagePath: undefined, mimeType: undefined, uploadDiag: undefined }
-          : await resolveImageForSubmit(pubFilePayload, pubImageData, 'publications');
+      const imageOutcome = !hasPubPhoto
+        ? { url: '', storagePath: undefined, mimeType: undefined, uploadDiag: undefined }
+        : await resolveImageForSubmit(pubFilePayload, pubImageData, 'publications');
 
-      if (pubMode !== 'text' && imageOutcome.uploadDiag && !imageOutcome.url) {
+      if (hasPubPhoto && imageOutcome.uploadDiag && !imageOutcome.url) {
         setDetailedError(imageOutcome.uploadDiag.message, imageOutcome.uploadDiag);
         setPubFeedback({
           kind: 'error',
@@ -1148,11 +1141,11 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         authorName: session.user.displayName || 'Superadministrador',
         authorAvatar: session.user.avatarUrl,
         authorRole: session.user.role,
-        mode: pubMode,
+        mode: effectivePubMode,
         title: pubTitle.trim(),
         category: pubCategory.trim() || 'Comunidade',
         content: pubText.trim(),
-        imageUrl: pubMode === 'text' ? '' : imageOutcome.url,
+        imageUrl: effectivePubMode === 'text' ? '' : imageOutcome.url,
         storagePath: imageOutcome.storagePath,
         mediaMimeType: imageOutcome.mimeType,
       });
@@ -1200,33 +1193,23 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     const hasPhoto = slideMode !== 'text' && Boolean(slideFileData);
     const hasText = slideMode !== 'photo' && Boolean(slideCaption.trim() || slideAlt.trim());
 
-    if (slideMode === 'photo' && !hasPhoto) {
-      const msg = 'Seleccione uma fotografia da galeria do dispositivo para o banner.';
+    if (!hasPhoto && !hasText) {
+      const msg = 'Escreva um texto ou seleccione uma fotografia para publicar no banner.';
       setDetailedError(msg);
       setSlideFeedback({ kind: 'error', text: msg });
       return;
     }
-    if (slideMode === 'text' && !hasText) {
-      const msg = 'Escreva o texto para publicar no banner principal.';
-      setDetailedError(msg);
-      setSlideFeedback({ kind: 'error', text: msg });
-      return;
-    }
-    if (slideMode === 'text_photo' && (!hasPhoto || !hasText)) {
-      const msg = 'Seleccione uma fotografia e escreva o texto do banner.';
-      setDetailedError(msg);
-      setSlideFeedback({ kind: 'error', text: msg });
-      return;
-    }
+
+    const effectiveSlideMode: 'text' | 'photo' | 'text_photo' =
+      hasPhoto && hasText ? 'text_photo' : hasPhoto ? 'photo' : 'text';
 
     setSlideUploading(true);
     try {
-      const imageOutcome =
-        slideMode === 'text'
-          ? { url: '', storagePath: undefined, mimeType: undefined, uploadDiag: undefined }
-          : await resolveImageForSubmit(slideFilePayload, slideFileData, 'banners');
+      const imageOutcome = !hasPhoto
+        ? { url: '', storagePath: undefined, mimeType: undefined, uploadDiag: undefined }
+        : await resolveImageForSubmit(slideFilePayload, slideFileData, 'banners');
 
-      if (slideMode !== 'text' && imageOutcome.uploadDiag && !imageOutcome.url) {
+      if (hasPhoto && imageOutcome.uploadDiag && !imageOutcome.url) {
         setDetailedError(imageOutcome.uploadDiag.message, imageOutcome.uploadDiag);
         setSlideFeedback({
           kind: 'error',
@@ -1239,8 +1222,8 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
       const dbRes = await createSupabaseBanner({
         title: slideAlt.trim() || slideCaption.trim() || 'Banner ORERA',
         caption: slideCaption.trim(),
-        mode: slideMode,
-        imageUrl: slideMode === 'text' ? '' : imageOutcome.url,
+        mode: effectiveSlideMode,
+        imageUrl: effectiveSlideMode === 'text' ? '' : imageOutcome.url,
         storagePath: imageOutcome.storagePath,
         mediaMimeType: imageOutcome.mimeType,
         isActive: true,

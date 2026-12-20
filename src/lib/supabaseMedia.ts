@@ -29,36 +29,38 @@ export interface MediaUploadResult {
 
 export interface SupabasePublicationRow {
   id: number;
-  author_id: string;
-  author_name: string;
-  author_avatar: string;
-  author_role: string;
-  mode: 'text' | 'photo' | 'text_photo';
+  author_id?: string | null;
+  author_name?: string;
+  author_avatar?: string;
+  author_role?: string;
+  mode?: 'text' | 'photo' | 'text_photo';
   title: string;
-  category: string;
+  category?: string;
   content: string;
   image_url: string;
-  storage_path: string;
-  media_mime_type: string;
-  status: string;
+  storage_path?: string;
+  media_mime_type?: string;
+  status?: string;
   created_at: string;
-  updated_at: string;
+  updated_at?: string;
 }
 
 export interface SupabaseBannerRow {
   id: number;
   title: string;
-  caption: string;
-  mode: 'text' | 'photo' | 'text_photo';
+  caption?: string;
+  mode?: 'text' | 'photo' | 'text_photo';
   image_url: string;
-  storage_path: string;
-  media_mime_type: string;
-  is_active: boolean;
+  storage_path?: string;
+  media_mime_type?: string;
+  active?: boolean;
+  is_active?: boolean;
+  link_url?: string | null;
   display_order: number;
   author_id: string | null;
   author_name: string;
   created_at: string;
-  updated_at: string;
+  updated_at?: string;
 }
 
 export interface OperationResult<T = unknown> {
@@ -462,7 +464,6 @@ export async function fetchSupabasePublications(options?: {
     const { data, error } = await sb
       .from('publications')
       .select('*')
-      .eq('status', 'publicado')
       .order('created_at', { ascending: false })
       .range(offset, offset + limit - 1);
 
@@ -475,7 +476,10 @@ export async function fetchSupabasePublications(options?: {
       });
       return { ok: false, error: diagnostics.message, diagnostics };
     }
-    return { ok: true, data: (data ?? []) as SupabasePublicationRow[] };
+    const rows = ((data ?? []) as SupabasePublicationRow[]).filter(
+      (r) => !r.status || r.status === 'publicado',
+    );
+    return { ok: true, data: rows };
   } catch (err) {
     const diagnostics = buildExceptionDiagnostic(
       err,
@@ -516,22 +520,26 @@ export async function createSupabasePublication(payload: {
   }
 
   try {
+    const cleanTitle = payload.title.trim();
+    const cleanContent = payload.content.trim();
+    const cleanImage = payload.mode === 'text' ? '' : payload.imageUrl || '';
+    const resolvedTitle =
+      cleanTitle ||
+      (cleanContent ? cleanContent.slice(0, 100) : cleanImage ? 'Fotografia ORERA' : 'Publicação ORERA');
+
+    const insertRow: Record<string, unknown> = {
+      author_name: payload.authorName || 'ORERA',
+      title: resolvedTitle,
+      content: cleanContent,
+      image_url: cleanImage,
+    };
+    if (payload.authorId) {
+      insertRow.author_id = payload.authorId;
+    }
+
     const { data, error } = await sb
       .from('publications')
-      .insert({
-        author_id: payload.authorId,
-        author_name: payload.authorName,
-        author_avatar: payload.authorAvatar || '',
-        author_role: payload.authorRole || 'superadministrador',
-        mode: payload.mode,
-        title: payload.title,
-        category: payload.category || 'Comunidade',
-        content: payload.content,
-        image_url: payload.imageUrl || '',
-        storage_path: payload.storagePath || '',
-        media_mime_type: payload.mediaMimeType || '',
-        status: 'publicado',
-      })
+      .insert(insertRow)
       .select('*')
       .single();
 
@@ -646,20 +654,27 @@ export async function createSupabaseBanner(payload: {
   }
 
   try {
+    const cleanTitle = payload.title.trim();
+    const cleanCaption = payload.caption.trim();
+    const resolvedTitle =
+      cleanTitle && cleanCaption && cleanTitle !== cleanCaption
+        ? `${cleanTitle} — ${cleanCaption}`
+        : cleanTitle || cleanCaption || 'Banner ORERA';
+
+    const insertRow: Record<string, unknown> = {
+      title: resolvedTitle,
+      image_url: payload.mode === 'text' ? '' : payload.imageUrl || '',
+      active: payload.isActive ?? true,
+      display_order: payload.displayOrder ?? 0,
+      author_name: payload.authorName || 'ORERA',
+    };
+    if (payload.authorId) {
+      insertRow.author_id = payload.authorId;
+    }
+
     const { data, error } = await sb
       .from('banners')
-      .insert({
-        title: payload.title,
-        caption: payload.caption,
-        mode: payload.mode,
-        image_url: payload.imageUrl || '',
-        storage_path: payload.storagePath || '',
-        media_mime_type: payload.mediaMimeType || '',
-        is_active: payload.isActive ?? true,
-        display_order: payload.displayOrder ?? 0,
-        author_id: payload.authorId ?? null,
-        author_name: payload.authorName || 'ORERA',
-      })
+      .insert(insertRow)
       .select('*')
       .single();
 
@@ -700,15 +715,22 @@ export async function updateSupabaseBanner(
   const sb = getSupabaseClient() ?? (await ensureSupabaseClient());
   if (!sb) return { ok: false, error: 'Serviço Supabase indisponível.' };
 
-  const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
-  if (updates.title !== undefined) patch.title = updates.title;
-  if (updates.caption !== undefined) patch.caption = updates.caption;
-  if (updates.mode !== undefined) patch.mode = updates.mode;
+  const patch: Record<string, unknown> = {};
+  if (updates.title !== undefined || updates.caption !== undefined) {
+    const cleanTitle = (updates.title ?? '').trim();
+    const cleanCaption = (updates.caption ?? '').trim();
+    patch.title =
+      cleanTitle && cleanCaption && cleanTitle !== cleanCaption
+        ? `${cleanTitle} — ${cleanCaption}`
+        : cleanTitle || cleanCaption || 'Banner ORERA';
+  }
   if (updates.imageUrl !== undefined) patch.image_url = updates.imageUrl;
-  if (updates.storagePath !== undefined) patch.storage_path = updates.storagePath;
-  if (updates.mediaMimeType !== undefined) patch.media_mime_type = updates.mediaMimeType;
-  if (updates.isActive !== undefined) patch.is_active = updates.isActive;
+  if (updates.isActive !== undefined) patch.active = updates.isActive;
   if (updates.displayOrder !== undefined) patch.display_order = updates.displayOrder;
+
+  if (Object.keys(patch).length === 0) {
+    return { ok: true };
+  }
 
   try {
     const { data, error } = await sb
