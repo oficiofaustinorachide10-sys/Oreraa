@@ -86,15 +86,6 @@ export const Footer: React.FC<FooterProps> = ({
                   Calendário de Eventos
                 </button>
               </li>
-              <li>
-                <button
-                  type="button"
-                  onClick={() => go('gallery')}
-                  className="hover:text-[#5B21B6] transition-colors"
-                >
-                  Galeria Multimédia
-                </button>
-              </li>
             </ul>
           </div>
 

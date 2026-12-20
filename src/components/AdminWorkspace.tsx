@@ -21,7 +21,6 @@ import {
   FolderKanban,
   HeartHandshake,
   History,
-  Image as ImageIcon,
   Lock,
   LogOut,
   Mail,
@@ -67,7 +66,6 @@ import {
   createChatGroupSupabase,
   createDocumentSupabase,
   createEventSupabase,
-  createGalleryItemSupabase,
   createNewsSupabase,
   createProjectSupabase,
   createResponsibleEntitySupabase,
@@ -133,7 +131,6 @@ type AdminTab =
   | 'news'
   | 'projects'
   | 'events'
-  | 'gallery'
   | 'carousel'
   | 'documents'
   // GESTÃO INSTITUCIONAL
@@ -162,7 +159,7 @@ const ADMIN_GROUP_DESCRIPTIONS: Record<string, string> = {
   MONITORIZAÇÃO: 'Acompanhamento de publicações, comentários, avaliações por estrelas, membros e auditoria.',
   'ORERA AI': 'Assistente inteligente, análises operacionais, alertas e relatórios administrativos.',
   COMUNIDADE: 'Gestão de grupos privados, conversas, denúncias e moderação humana.',
-  CONTEÚDOS: 'Publicação rápida, notícias, projectos, eventos, galeria, banner principal e documentos.',
+  CONTEÚDOS: 'Publicação rápida, notícias, projectos, eventos, banner principal e documentos.',
   'GESTÃO INSTITUCIONAL': 'Candidatos, membros e cartões, empresas apoiantes, entidades, actividades e pedidos SOS.',
   CONFIGURAÇÕES: 'Utilizadores, permissões, notificações, e-mails automáticos, segurança e definições gerais.',
 };
@@ -612,7 +609,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
 
   // Styled Confirmation Modal for Deleting ANY Publication (Superadmin exclusive)
   const [deleteTarget, setDeleteTarget] = useState<{
-    entityType: 'news' | 'project' | 'event' | 'activity' | 'announcement' | 'gallery' | 'hero_slide';
+    entityType: 'news' | 'project' | 'event' | 'activity' | 'announcement' | 'hero_slide';
     id: number;
     title: string;
     meta: string;
@@ -642,7 +639,6 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [newsFeedback, setNewsFeedback] = useState<FeedbackState | null>(null);
   const [projFeedback, setProjFeedback] = useState<FeedbackState | null>(null);
   const [evFeedback, setEvFeedback] = useState<FeedbackState | null>(null);
-  const [galFeedback, setGalFeedback] = useState<FeedbackState | null>(null);
 
   // SOS triage drawer
   const [editingSos, setEditingSos] = useState<SosRecord | null>(null);
@@ -675,13 +671,6 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const [docCat, setDocCat] = useState('Relatório');
   const [docVis, setDocVis] = useState('publico');
   const [docDesc, setDocDesc] = useState('');
-
-  const [galTitle, setGalTitle] = useState('');
-  const [galAlbum, setGalAlbum] = useState('Acções Comunitárias');
-  const [galCat, setGalCat] = useState('Comunidade');
-  const [galUrl, setGalUrl] = useState('');
-  const [galFilePayload, setGalFilePayload] = useState<SelectedPhotoPayload | null>(null);
-  const [galCaption, setGalCaption] = useState('');
 
   const [actTitle, setActTitle] = useState('');
   const [actDate, setActDate] = useState('');
@@ -1065,7 +1054,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
   const resolveImageForSubmit = async (
     payload: SelectedPhotoPayload | null,
     fallbackDataUrl: string,
-    folder: 'publications' | 'banners' | 'news' | 'projects' | 'events' | 'gallery',
+    folder: 'publications' | 'banners' | 'news' | 'projects' | 'events',
   ): Promise<{
     url: string;
     storagePath?: string;
@@ -1647,72 +1636,6 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
     }
   };
 
-  const handleCreateGalleryItem = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    setErrorDiag(null);
-    setGalFeedback(null);
-    if (!galUrl) {
-      const msg = 'Seleccione uma fotografia da galeria do dispositivo.';
-      setDetailedError(msg);
-      setGalFeedback({ kind: 'error', text: msg });
-      return;
-    }
-    setContentBusy(true);
-    try {
-      const imageOutcome = await resolveImageForSubmit(galFilePayload, galUrl, 'gallery');
-      if (imageOutcome.uploadDiag && !imageOutcome.url) {
-        setDetailedError(imageOutcome.uploadDiag.message, imageOutcome.uploadDiag);
-        setGalFeedback({
-          kind: 'error',
-          text: 'Falha ao enviar fotografia para o bucket Midia no Supabase.',
-          diagnostic: imageOutcome.uploadDiag,
-        });
-        return;
-      }
-
-      const res = await createGalleryItemSupabase({
-        title: galTitle,
-        album: galAlbum,
-        category: galCat,
-        mediaUrl: imageOutcome.url,
-        caption: galCaption,
-        actorEmail: session.user.email,
-        actorRole: session.user.role,
-      });
-      if (!res.ok) {
-        setDetailedError(res.error || 'Erro ao publicar na galeria.', res.diagnostic ?? null);
-        setGalFeedback({
-          kind: 'error',
-          text: res.error || 'Não foi possível publicar na galeria no Supabase.',
-          diagnostic: res.diagnostic,
-        });
-        return;
-      }
-      setGalTitle('');
-      setGalUrl('');
-      setGalFilePayload(null);
-      setGalCaption('');
-      await Promise.all([onRefreshPublic(), loadAllAdmin()]);
-      setGalFeedback({
-        kind: 'success',
-        text: 'Fotografia publicada na galeria no Supabase.',
-      });
-      showSuccess('Fotografia publicada na galeria.');
-    } catch (err) {
-      const diag = buildExceptionDiagnostic(
-        err,
-        'Supabase DB (gallery)',
-        'Publicar na galeria',
-        'Não foi possível publicar na galeria. Tentar novamente.',
-      );
-      setDetailedError(diag.message, diag);
-      setGalFeedback({ kind: 'error', text: diag.message, diagnostic: diag });
-    } finally {
-      setContentBusy(false);
-    }
-  };
-
   const handleCreateActivity = async (e: React.FormEvent) => {
     e.preventDefault();
     const res = await createActivitySupabase({
@@ -1971,7 +1894,6 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
         { id: 'news', label: 'Notícias', icon: <Newspaper className="h-4 w-4" /> },
         { id: 'projects', label: 'Projectos', icon: <FolderKanban className="h-4 w-4" /> },
         { id: 'events', label: 'Eventos', icon: <Calendar className="h-4 w-4" /> },
-        { id: 'gallery', label: 'Galeria', icon: <ImageIcon className="h-4 w-4" /> },
         { id: 'carousel', label: 'Banner Principal', icon: <Upload className="h-4 w-4" /> },
         { id: 'documents', label: 'Documentos', icon: <FileText className="h-4 w-4" /> },
       ],
@@ -2548,7 +2470,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                   <div>
                     <h2 className="text-lg font-semibold text-stone-950">Monitorização Global de Publicações</h2>
                     <p className="text-xs text-stone-500">
-                      Controlo total sobre todas as publicações, projectos, eventos, actividades, comunicados e galeria da plataforma.
+                      Controlo total sobre todas as publicações, projectos, eventos, actividades e comunicados da plataforma.
                     </p>
                   </div>
                   {isSuperAdmin && (
@@ -2571,7 +2493,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                           (v) => v.entityType === 'news' && v.entityId === n.id,
                         )?.viewsCount ?? 0;
                         return (
-                          <div key={n.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                          <div key={`${n.sourceTable || 'news'}-${n.id}`} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                             <div className="min-w-0">
                               <p className="font-semibold text-stone-900 truncate">{n.title}</p>
                               <p className="text-stone-500 tabular-nums">
@@ -2708,7 +2630,7 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                     </div>
                   </div>
                   <div>
-                    <h3 className="font-bold text-[#4C1D95] mb-2">Comunicados & Galeria/Banner ({(monitoring?.publications.announcements?.length ?? 0) + (monitoring?.publications.gallery?.length ?? 0)})</h3>
+                    <h3 className="font-bold text-[#4C1D95] mb-2">Comunicados ({monitoring?.publications.announcements?.length ?? 0})</h3>
                     <div className="divide-y divide-stone-100 border border-stone-200 rounded-xl">
                       {(monitoring?.publications.announcements ?? []).map((ann) => (
                         <div key={`ann-${ann.id}`} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -2725,33 +2647,6 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                                   id: ann.id,
                                   title: ann.title,
                                   meta: `Comunicado · Público: ${ann.audience}`,
-                                })
-                              }
-                              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 shrink-0"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                              Eliminar
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                      {(monitoring?.publications.gallery ?? []).map((gal) => (
-                        <div key={`gal-${gal.id}`} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                          <div className="min-w-0">
-                            <p className="font-semibold text-stone-900 truncate">{gal.title}</p>
-                            <p className="text-stone-500">
-                              {gal.album} · {gal.category}
-                            </p>
-                          </div>
-                          {isSuperAdmin && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDeleteTarget({
-                                  entityType: 'gallery',
-                                  id: gal.id,
-                                  title: gal.title,
-                                  meta: `Galeria / Banner · Álbum: ${gal.album}`,
                                 })
                               }
                               className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 shrink-0"
@@ -3582,61 +3477,6 @@ export const AdminWorkspace: React.FC<AdminWorkspaceProps> = ({
                       </ul>
                     </div>
                   )}
-                </div>
-              </div>
-            )}
-
-            {tab === 'gallery' && (
-              <div className="space-y-6">
-                <form onSubmit={handleCreateGalleryItem} className="rounded-xl border border-stone-200 bg-white p-6 space-y-4">
-                  <h2 className="text-lg font-semibold text-stone-950">Adicionar Fotografia à Galeria Pública</h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <input type="text" value={galTitle} onChange={(e) => setGalTitle(e.target.value)} placeholder="Título (opcional)" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
-                    <input type="text" value={galAlbum} onChange={(e) => setGalAlbum(e.target.value)} placeholder="Álbum" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
-                    <input type="text" value={galCat} onChange={(e) => setGalCat(e.target.value)} placeholder="Categoria" className="rounded-lg border border-stone-300 px-3 py-2 text-sm" />
-                  </div>
-                  <input type="text" value={galCaption} onChange={(e) => setGalCaption(e.target.value)} placeholder="Legenda (opcional)" className="w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" />
-                  <DevicePhotoPicker
-                    value={galUrl}
-                    onChange={setGalUrl}
-                    onFileSelect={setGalFilePayload}
-                    label="Seleccionar Fotografia da Galeria do Dispositivo *"
-                  />
-                  {galFeedback && <DiagnosticFeedbackBox feedback={galFeedback} />}
-                  <button type="submit" disabled={!galUrl || contentBusy} className="min-h-[44px] rounded-lg bg-[#4C1D95] px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-50">
-                    {contentBusy ? 'A publicar...' : 'Publicar na Galeria'}
-                  </button>
-                </form>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {publicData.gallery.map((g) => (
-                    <div key={g.id} className="rounded-xl border border-stone-200 bg-white overflow-hidden">
-                      <img src={resolveAssetUrl(g.mediaUrl)} alt={g.title} className="h-44 w-full object-cover" />
-                      <div className="p-3 flex items-center justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-[#5B21B6]">{g.album} · {g.category}</p>
-                          <p className="text-sm font-semibold text-stone-900 truncate">{g.title}</p>
-                        </div>
-                        {isSuperAdmin && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDeleteTarget({
-                                entityType: 'gallery',
-                                id: g.id,
-                                title: g.title,
-                                meta: `Galeria · ${g.album}`,
-                              })
-                            }
-                            className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 shrink-0"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            Eliminar
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
                 </div>
               </div>
             )}

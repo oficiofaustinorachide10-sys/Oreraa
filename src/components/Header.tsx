@@ -23,7 +23,6 @@ export type PublicPage =
   | 'projects'
   | 'news'
   | 'events'
-  | 'gallery'
   | 'companies'
   | 'entities'
   | 'support'
@@ -55,7 +54,6 @@ const PRIMARY_NAV_ITEMS: Array<{ id: PublicPage; label: string }> = [
   { id: 'projects', label: 'Projectos' },
   { id: 'news', label: 'Notícias' },
   { id: 'events', label: 'Eventos' },
-  { id: 'gallery', label: 'Galeria' },
   { id: 'support', label: 'Apoiar a ORERA' },
 ];
 
